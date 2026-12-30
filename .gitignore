@@ -19,6 +19,7 @@ apps/desktop/dist-electron/
 *.log
 npm-debug.log*
 .vite/
+.vscode/
 coverage/
 .DS_Store
 Thumbs.db

@@ -9,14 +9,42 @@ $ErrorActionPreference = "SilentlyContinue"
 Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
 Add-Type @"
 using System;
+using System.Collections.Concurrent;
 using System.Runtime.InteropServices;
+using System.Threading;
+
 public static class ProcabWin32 {
   [DllImport("user32.dll")]
   public static extern IntPtr GetForegroundWindow();
   [DllImport("user32.dll")]
   public static extern bool SetForegroundWindow(IntPtr hWnd);
+
+  public static readonly ConcurrentQueue<string> Inbox = new ConcurrentQueue<string>();
+  public static readonly AutoResetEvent InboxSignal = new AutoResetEvent(false);
+  public static volatile bool StdinClosed = false;
+
+  public static void StartStdinReader() {
+    var t = new Thread(() => {
+      try {
+        string line;
+        while ((line = Console.In.ReadLine()) != null) {
+          Inbox.Enqueue(line);
+          InboxSignal.Set();
+        }
+      } catch {
+      } finally {
+        StdinClosed = true;
+        InboxSignal.Set();
+      }
+    });
+    t.IsBackground = true;
+    t.Start();
+  }
 }
 "@
+
+# Dedicated background thread reads stdin without blocking .NET Framework 4.x SyncTextReader on the main UIA loop.
+[ProcabWin32]::StartStdinReader()
 
 $shell = New-Object -ComObject WScript.Shell
 $textPattern = [System.Windows.Automation.TextPattern]::Pattern
@@ -95,10 +123,15 @@ function Handle-Command($line) {
 }
 
 $procCache = @{}
-# Async stdin read wakes instantly (<1 ms) on Replace-In-Box commands while also serving as the UIA poll timer.
-$readTask = [Console]::In.ReadLineAsync()
 
 while ($true) {
+  # Drain any pending Replace-In-Box commands first (<1 ms wake latency).
+  $cmdLine = $null
+  while ([ProcabWin32]::Inbox.TryDequeue([ref]$cmdLine)) {
+    Handle-Command $cmdLine
+  }
+  if ([ProcabWin32]::StdinClosed) { break }
+
   try {
     $focused = [System.Windows.Automation.AutomationElement]::FocusedElement
     if ($focused -ne $null) {
@@ -154,10 +187,5 @@ while ($true) {
     # Ignore transient UIA COM exceptions while windows close or switch.
   }
 
-  if ($readTask.Wait($IntervalMs)) {
-    $line = $readTask.Result
-    if ($line -eq $null) { break }
-    Handle-Command $line
-    $readTask = [Console]::In.ReadLineAsync()
-  }
+  [void][ProcabWin32]::InboxSignal.WaitOne($IntervalMs)
 }
