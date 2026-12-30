@@ -73,6 +73,8 @@ export function OverlayWidget() {
   const [surfaceLabel, setSurfaceLabel] = useState<string>(isDesktop ? "" : "ANTIGRAVITY");
   const [hasLiveTarget, setHasLiveTarget] = useState(false);
   const [prompt, setPrompt] = useState(isDesktop ? "" : FALLBACK_SAMPLE);
+  const [analyzedPrompt, setAnalyzedPrompt] = useState(isDesktop ? "" : FALLBACK_SAMPLE);
+  const [focusNonce, setFocusNonce] = useState(0);
   const [undoStack, setUndoStack] = useState<string[]>([]);
   const [dismissed, setDismissed] = useState<Set<string>>(() => new Set());
   const [activeDiagId, setActiveDiagId] = useState<string | null>(null);
@@ -94,9 +96,20 @@ export function OverlayWidget() {
   stageRef.current = stage;
 
   const index = useMemo(() => new VocabIndex(entries), [entries]);
+
+  // Keep keystrokes 0.0 ms instant inside CodeMirror; debounce heavy analysis + Hunspell by 75 ms while typing.
+  useEffect(() => {
+    if (!prompt || Math.abs(prompt.length - analyzedPrompt.length) > 3) {
+      setAnalyzedPrompt(prompt);
+      return;
+    }
+    const t = setTimeout(() => setAnalyzedPrompt(prompt), 75);
+    return () => clearTimeout(t);
+  }, [prompt, analyzedPrompt.length]);
+
   const report = useMemo(
     () =>
-      analyzePrompt(prompt, index, {
+      analyzePrompt(analyzedPrompt, index, {
         showStrengths: true,
         spell: getSpellChecker() ?? undefined,
         // The word still being typed is not a typo; once typing pauses it is checked too.
@@ -104,7 +117,7 @@ export function OverlayWidget() {
       }),
     // spellVersion changes when the dictionary finishes loading in the background.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [prompt, index, typingActive, spellVersion],
+    [analyzedPrompt, index, typingActive, spellVersion],
   );
   const visibleDiags = useMemo(
     () => report.diagnostics.filter((d) => !dismissed.has(dismissKey(d))),
@@ -219,15 +232,19 @@ export function OverlayWidget() {
       triggerActivity();
     });
     const unsubFocus = window.procabApi.onFocusPrompt((ev) => {
-      setSurfaceLabel(ev.surfaceLabel);
-      setHasLiveTarget(ev.hwnd > 0 && Boolean(ev.text.trim()));
+      // Never overwrite user edits while the Quick-Fix Card is open.
+      if (stageRef.current === "card") return;
+      if (ev.surfaceLabel) setSurfaceLabel(ev.surfaceLabel);
+      setHasLiveTarget(ev.hwnd > 0);
       setDismissed(new Set());
       setAiPreview(null);
       if (!ev.text.trim()) {
         setPrompt("");
+        setAnalyzedPrompt("");
         return;
       }
       setPrompt(ev.text);
+      setAnalyzedPrompt(ev.text);
       triggerActivity();
     });
     const unsubState = window.procabApi.onOverlayState((state) => {
@@ -263,7 +280,8 @@ export function OverlayWidget() {
       setCardMounted(true);
       setCardVisible(true);
       procabBackend.setOverlayClickThrough(false);
-      return;
+      const focusTimer = setTimeout(() => setFocusNonce((n) => n + 1), 60);
+      return () => clearTimeout(focusTimer);
     }
     procabBackend.setOverlayClickThrough(!hoveringIslandRef.current);
     const t = setTimeout(() => setCardVisible(false), CARD_HIDE_DELAY_MS);
@@ -306,6 +324,11 @@ export function OverlayWidget() {
       setUndoStack((prev) => [...prev.slice(-24), prompt]);
     }
     setPrompt(next);
+    if (pushUndo) {
+      setAnalyzedPrompt(next);
+    } else {
+      triggerActivity();
+    }
     setAiPreview(null);
   };
 
@@ -337,11 +360,15 @@ export function OverlayWidget() {
     if (overrideText !== undefined) {
       commitPrompt(overrideText, true);
     }
+    if (isDesktop) {
+      setStage("orb");
+    }
     const ok = hasLiveTarget
       ? await procabBackend.replaceInBox(textToSend)
       : await procabBackend.pasteBackOverlay(textToSend);
-    setAiNote(ok ? (hasLiveTarget ? `REPLACED IN ${surfaceLabel}` : "PASTED!") : "COPIED! CTRL+V");
-    if (isDesktop) setStage("orb");
+    if (!ok) {
+      setAiNote("COPIED — PRESS CTRL+V");
+    }
   };
 
   const handleCopyOnly = async () => {
@@ -462,14 +489,18 @@ export function OverlayWidget() {
         transition={ISLAND_SPRING}
         className="relative h-full w-full overflow-hidden border-[2.5px] border-[var(--ink)] text-[var(--ink)]"
       >
-        {/* Layer 1: Compact floating orb with the user's exact hand-drawn crayon cursor */}
+        {/* Layer 1: Compact floating orb — ONLY register -webkit-app-region: drag when stage === "orb"!
+            (Chromium's Win32 WM_NCHITTEST ignores pointer-events:none/opacity:0 and would otherwise lock out card clicks.) */}
         <motion.div
           initial={false}
           animate={{ opacity: stage === "orb" ? 1 : 0, scale: stage === "orb" ? 1 : 0.72 }}
           transition={LAYER_FADE}
+          style={{ visibility: stage === "orb" ? "visible" : "hidden" }}
           className={cn(
-            "app-drag-region absolute inset-0 grid cursor-grab place-items-center active:cursor-grabbing",
-            stage === "orb" ? "pointer-events-auto z-10" : "pointer-events-none z-0",
+            "absolute inset-0 grid place-items-center",
+            stage === "orb"
+              ? "app-drag-region pointer-events-auto z-10 cursor-grab active:cursor-grabbing"
+              : "pointer-events-none z-0",
           )}
           title="Drag rim to move · Click cursor to open status pill"
         >
@@ -486,18 +517,22 @@ export function OverlayWidget() {
           </motion.button>
         </motion.div>
 
-        {/* Layer 2: Compact rounded status pill */}
+        {/* Layer 2: Compact rounded status pill — disable drag region when hidden so it never intercepts card clicks */}
         <motion.div
           initial={false}
           animate={{ opacity: stage === "pill" ? 1 : 0, scale: stage === "pill" ? 1 : 0.92 }}
           transition={LAYER_FADE}
+          style={{ visibility: stage === "pill" ? "visible" : "hidden" }}
           className={cn(
             "absolute inset-0 flex select-none items-center gap-1.5 px-2",
             stage === "pill" ? "pointer-events-auto z-10" : "pointer-events-none z-0",
           )}
         >
           <div
-            className="app-drag-region flex h-8 w-5 shrink-0 cursor-grab items-center justify-center rounded-full text-[var(--ink-muted)] hover:bg-[var(--paper-dim)] active:cursor-grabbing"
+            className={cn(
+              "flex h-8 w-5 shrink-0 cursor-grab items-center justify-center rounded-full text-[var(--ink-muted)] hover:bg-[var(--paper-dim)] active:cursor-grabbing",
+              stage === "pill" && "app-drag-region",
+            )}
             title="Drag pill anywhere"
           >
             <GripVertical className="h-3.5 w-3.5" />
@@ -589,7 +624,12 @@ export function OverlayWidget() {
             )}
           >
             {/* Top Drag Header */}
-            <div className="app-drag-region flex shrink-0 items-center justify-between gap-2 border-b-[2.5px] border-[var(--ink)] bg-white px-4 py-2.5">
+            <div
+              className={cn(
+                "flex shrink-0 items-center justify-between gap-2 border-b-[2.5px] border-[var(--ink)] bg-white px-4 py-2.5",
+                stage === "card" && "app-drag-region",
+              )}
+            >
               <div className="flex min-w-0 items-center gap-1.5">
                 <CrayonCursorMark size={26} className="shrink-0" />
                 <span className="font-display max-w-[115px] truncate text-[12.5px] font-black uppercase tracking-tight text-[var(--ink)]">
@@ -673,11 +713,12 @@ export function OverlayWidget() {
             </AnimatePresence>
 
             {/* Inline CodeMirror Prompt Editor */}
-            <div className="m-3 mb-2 flex min-h-0 flex-1 flex-col overflow-hidden rounded-2xl border-[2.5px] border-[var(--ink)] bg-white shadow-[3px_3px_0px_#0D0D0D]">
+            <div className="app-no-drag m-3 mb-2 flex min-h-0 flex-1 flex-col overflow-hidden rounded-2xl border-[2.5px] border-[var(--ink)] bg-white shadow-[3px_3px_0px_#0D0D0D]">
               <PromptEditor
                 value={prompt}
                 diagnostics={visibleDiags}
                 activeId={activeDiagId}
+                autoFocusToken={focusNonce}
                 onChange={(next) => commitPrompt(next, false)}
                 onSelectDiag={setActiveDiagId}
                 onApplySuggestion={handleApplySuggestion}
@@ -690,7 +731,7 @@ export function OverlayWidget() {
               <motion.div
                 initial={{ opacity: 0, y: 8 }}
                 animate={{ opacity: 1, y: 0 }}
-                className="mx-3 mb-2 rounded-2xl border-2 border-[var(--ink)] bg-white p-2.5 shadow-[3px_3px_0px_#16A34A]"
+                className="app-no-drag mx-3 mb-2 rounded-2xl border-2 border-[var(--ink)] bg-white p-2.5 shadow-[3px_3px_0px_#16A34A]"
               >
                 <div className="mb-1 flex items-center justify-between">
                   <span className="rounded-full bg-[#16A34A] px-2 py-0.5 font-mono text-[9px] font-black uppercase text-white">
@@ -726,13 +767,15 @@ export function OverlayWidget() {
                     </Button>
                   </div>
                 </div>
-                <p className="line-clamp-3 font-mono text-[11px] font-semibold text-[var(--ink)]">{aiPreview}</p>
+                <p className="max-h-28 overflow-y-auto whitespace-pre-wrap font-mono text-[11px] font-semibold leading-relaxed text-[var(--ink)]">
+                  {aiPreview}
+                </p>
               </motion.div>
             )}
 
             {/* Up to 3 Guaranteed-Working Fix Rows */}
             {!aiPreview && topFixes.length > 0 && (
-              <div className="mx-3 mb-2 flex flex-col gap-1.5">
+              <div className="app-no-drag mx-3 mb-2 flex flex-col gap-1.5">
                 {topFixes.map((d) => {
                   const firstSug = d.suggestions.find((s) => s.kind !== "hint" || Boolean(s.action))!;
                   const isRemove = d.category === "filler";
@@ -782,7 +825,7 @@ export function OverlayWidget() {
             )}
 
             {/* Bottom Action Bar */}
-            <div className="flex shrink-0 flex-wrap items-center justify-between gap-1.5 border-t-[2.5px] border-[var(--ink)] bg-white px-3 py-2.5">
+            <div className="app-no-drag flex shrink-0 flex-wrap items-center justify-between gap-1.5 border-t-[2.5px] border-[var(--ink)] bg-white px-3 py-2.5">
               <div className="flex flex-wrap items-center gap-1">
                 <Button
                   variant={aiBusy ? "danger" : "ai"}
@@ -800,8 +843,16 @@ export function OverlayWidget() {
                   size="sm"
                   className="rounded-full"
                   onClick={() => {
-                    if (report.safeFixedPrompt !== prompt) {
-                      commitPrompt(report.safeFixedPrompt, true);
+                    const fresh =
+                      analyzedPrompt === prompt
+                        ? report
+                        : analyzePrompt(prompt, index, {
+                            showStrengths: true,
+                            spell: getSpellChecker() ?? undefined,
+                            spellIncludeTrailing: true,
+                          });
+                    if (fresh.safeFixedPrompt !== prompt) {
+                      commitPrompt(fresh.safeFixedPrompt, true);
                       setAiNote("CUT RED FILLER");
                     } else {
                       setAiNote("NO RED FILLER");
@@ -815,8 +866,16 @@ export function OverlayWidget() {
                   size="sm"
                   className="rounded-full"
                   onClick={() => {
-                    if (report.rewrittenPrompt !== prompt) {
-                      commitPrompt(report.rewrittenPrompt, true);
+                    const fresh =
+                      analyzedPrompt === prompt
+                        ? report
+                        : analyzePrompt(prompt, index, {
+                            showStrengths: true,
+                            spell: getSpellChecker() ?? undefined,
+                            spellIncludeTrailing: true,
+                          });
+                    if (fresh.rewrittenPrompt !== prompt) {
+                      commitPrompt(fresh.rewrittenPrompt, true);
                       setAiNote("AUTO-FIXED (0 MS)");
                     } else {
                       setAiNote("ALREADY CLEAN");

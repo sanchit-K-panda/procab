@@ -86,6 +86,14 @@ describe("spell checker", () => {
     expect(report.counts.spelling).toBe(2);
   });
 
+  it("splits missing-space compound words like 'procabtextbox' instantly without stalling Hunspell", () => {
+    const t0 = performance.now();
+    const out = spell.suggest("procabtextbox");
+    const elapsed = performance.now() - t0;
+    expect(out[0]).toBe("procab textbox");
+    expect(elapsed).toBeLessThan(15);
+  });
+
   it("is a no-op without a spell checker and on empty input", () => {
     expect(analyzePrompt("the studion is laggy. ", index, { showStrengths: false }).counts.spelling).toBe(0);
     expect(analyzePrompt("", index, { spell }).counts.spelling).toBe(0);

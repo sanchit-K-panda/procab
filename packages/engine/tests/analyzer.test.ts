@@ -166,7 +166,7 @@ describe("analyzePrompt", () => {
     expect(xmlTwice.match(/<output_format>/g)).toHaveLength(1);
   });
 
-  it("flags conversational lead-ins as red filler, highlights plural strengths green, and gives run-on fix actions", () => {
+  it("flags conversational lead-ins as red filler, highlights plural strengths green, and moves run-on advice to docChecks", () => {
     const prompt =
       "ok so we are going to make it overlay on all the apps like antigravity, claude on web or app or chatgpt " +
       "and we are going to recommend or suggest the readable with guard clauses, pure helpers, and strict types version there itself";
@@ -178,8 +178,9 @@ describe("analyzePrompt", () => {
     expect(rules.has("strength:guard-clauses")).toBe(true);
     expect(rules.has("strength:pure-helpers")).toBe(true);
     expect(rules.has("strength:strict-types")).toBe(true);
-    const runon = res.diagnostics.find((d) => d.ruleId === "struct-runon-sentence");
-    expect(runon?.suggestions[0]?.action).toBe("structure_md");
+    // Inline word underlines must never suggest whole-prompt "Split & Structure (MD)" on random trailing words.
+    expect(rules.has("struct-runon-sentence")).toBe(false);
+    expect(res.docChecks.some((c) => c.id === "doc-runon")).toBe(true);
   });
 
   it("does not turn comparative 'better than' prose into awkward quality criteria", () => {

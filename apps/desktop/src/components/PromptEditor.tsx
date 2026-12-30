@@ -113,6 +113,7 @@ export interface PromptEditorProps {
   onApplySuggestion: (diag: PromptDiagnostic, sug: SuggestionOption) => void;
   onDismiss: (diag: PromptDiagnostic) => void;
   focusSpan?: { start: number; end: number; nonce: number } | null;
+  autoFocusToken?: number;
 }
 
 export function PromptEditor({
@@ -124,6 +125,7 @@ export function PromptEditor({
   onApplySuggestion,
   onDismiss,
   focusSpan,
+  autoFocusToken,
 }: PromptEditorProps) {
   const hostRef = useRef<HTMLDivElement | null>(null);
   const viewRef = useRef<EditorView | null>(null);
@@ -310,5 +312,25 @@ export function PromptEditor({
     view.focus();
   }, [focusSpan]);
 
-  return <div ref={hostRef} className="h-full w-full overflow-hidden" />;
+  // Auto-focus editor when the Quick-Fix Card opens so the user can type immediately.
+  useEffect(() => {
+    if (!autoFocusToken) return;
+    const view = viewRef.current;
+    if (!view) return;
+    view.requestMeasure();
+    view.focus();
+  }, [autoFocusToken]);
+
+  return (
+    <div
+      ref={hostRef}
+      onMouseDown={(e) => {
+        const view = viewRef.current;
+        if (view && e.target === hostRef.current) {
+          view.focus();
+        }
+      }}
+      className="app-no-drag h-full w-full cursor-text overflow-hidden"
+    />
+  );
 }

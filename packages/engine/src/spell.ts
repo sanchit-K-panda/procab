@@ -14,6 +14,9 @@ export interface SpellChecker {
 }
 
 const MIN_WORD_LENGTH = 3;
+const MAX_HUNSPELL_SUGGEST_LEN = 12;
+const MIN_COMPOUND_WORD_LEN = 12;
+const MIN_COMPOUND_PART_LEN = 4;
 const MAX_ACRONYM_LENGTH = 8;
 const MAX_SUGGESTIONS = 4;
 const MAX_SPELLING_DIAGNOSTICS = 40;
@@ -144,10 +147,29 @@ export function createSpellChecker(aff: string, dic: string, extraWords: Iterabl
     suggest(word) {
       const cached = suggestCache.get(word);
       if (cached) return cached;
-      const out = rankSuggestions(
-        word,
-        dictionary.suggest(word).filter((s) => s.toLowerCase() !== word.toLowerCase()),
-      ).slice(0, MAX_SUGGESTIONS);
+
+      // Instant (~0.2 ms) compound-word split check on long concatenated tokens (e.g. "procabtextbox" -> "procab textbox")
+      // avoids stalling 60-150 ms inside Hunspell while never false-splitting normal 7-10 char typos ("studion", "transitons").
+      const splitMatches: string[] = [];
+      if (word.length >= MIN_COMPOUND_WORD_LEN && word.length <= 28 && !word.includes("-")) {
+        for (let i = MIN_COMPOUND_PART_LEN; i <= word.length - MIN_COMPOUND_PART_LEN; i += 1) {
+          const left = word.slice(0, i);
+          const right = word.slice(i);
+          if (check(left) && check(right)) {
+            splitMatches.push(`${left} ${right}`);
+            break;
+          }
+        }
+      }
+
+      const hunspell =
+        splitMatches.length === 0 && word.length <= MAX_HUNSPELL_SUGGEST_LEN
+          ? rankSuggestions(
+              word,
+              dictionary.suggest(word).filter((s) => s.toLowerCase() !== word.toLowerCase()),
+            )
+          : [];
+      const out = [...splitMatches, ...hunspell].slice(0, MAX_SUGGESTIONS);
       suggestCache.set(word, out);
       return out;
     },

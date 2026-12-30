@@ -79,6 +79,8 @@ function rowToEntry(row: SqlValue[]): VocabEntry {
   });
 }
 
+const SEED_STAMP_KEY = "seed_stamp";
+
 export class DesktopDb {
   private readonly filePath: string;
   private readonly db: Database;
@@ -96,8 +98,17 @@ export class DesktopDb {
     const db = existing ? new SQL.Database(existing) : new SQL.Database();
     db.run(SCHEMA_SQL);
     const instance = new DesktopDb(filePath, db);
-    instance.syncSeed(SEED_VOCAB);
+    const expectedStamp = `v2.3:${SEED_VOCAB.length}`;
+    if (!existing || instance.getRawSetting(SEED_STAMP_KEY) !== expectedStamp) {
+      instance.syncSeed(SEED_VOCAB, expectedStamp);
+    }
     return instance;
+  }
+
+  private getRawSetting(key: string): string | null {
+    const res = this.db.exec("SELECT value FROM settings WHERE key = ? LIMIT 1", [key]);
+    const val = res[0]?.values[0]?.[0];
+    return typeof val === "string" ? val : null;
   }
 
   private persist(): void {
@@ -107,7 +118,7 @@ export class DesktopDb {
     fs.renameSync(tmpPath, this.filePath);
   }
 
-  syncSeed(seed: readonly VocabEntry[]): void {
+  syncSeed(seed: readonly VocabEntry[], stamp = `v2.3:${seed.length}`): void {
     const ts = nowIso();
     const stmt = this.db.prepare(`
       INSERT INTO entries (
@@ -144,6 +155,10 @@ export class DesktopDb {
           ts,
         ]);
       }
+      this.db.run(
+        "INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        [SEED_STAMP_KEY, stamp],
+      );
       this.db.run("COMMIT");
     } catch (err) {
       this.db.run("ROLLBACK");

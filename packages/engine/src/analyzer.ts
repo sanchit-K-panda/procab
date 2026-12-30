@@ -425,6 +425,22 @@ function buildDocChecks(
     });
   }
 
+  const hasRunonSentence = unmaskedText
+    .split(/(?<=[.!?])\s+|\n+/)
+    .some((s) => {
+      const t = s.trim();
+      if (!t || t.startsWith("-") || t.startsWith("*") || t.startsWith("#")) return false;
+      return (t.match(/[A-Za-z0-9']+/g) ?? []).length > 42;
+    });
+  if (hasRunonSentence) {
+    checks.push({
+      id: "doc-runon",
+      status: "warn",
+      title: "Long run-on sentence (42+ words)",
+      tip: "Break multi-clause paragraphs into short imperative sentences or bullet points so no requirement gets buried.",
+    });
+  }
+
   const fillerCount = diagnostics.filter((d) => d.category === "filler").length;
   if (wordCount >= 8 && fillerCount >= 2) {
     checks.push({
@@ -453,11 +469,11 @@ export function structurePrompt(text: string, style: "markdown" | "xml" = "markd
     const hasOutputTag = /<output_format>/i.test(raw);
     const parts = [hasTaskTag ? raw : `<task>\n${raw}\n</task>`];
     if (task === "bug_fix" && !hasExp && !/<reproduction>/i.test(raw)) {
-      parts.push("<reproduction>\nExpected: <correct behavior>\nActual: <current failure>\n</reproduction>");
+      parts.push("<reproduction>\nExpected: \nActual: \n</reproduction>");
     }
     if (!hasConstraint && !hasConstraintTag) {
       parts.push(
-        "<constraints>\n- Make a minimal diff; keep unrelated code unchanged.\n- Use explicit error handling and strict types.\n- Non-goals: <what to skip>\n</constraints>",
+        "<constraints>\n- Make a minimal diff; keep unrelated code unchanged.\n- Use explicit error handling and strict types.\n</constraints>",
       );
     }
     if (!hasVerify && !hasVerifyTag) {
@@ -478,11 +494,11 @@ export function structurePrompt(text: string, style: "markdown" | "xml" = "markd
 
   const parts = [hasTaskHeading ? raw : `### Task\n${raw}`];
   if (task === "bug_fix" && !hasExp && !/^###\s+Reproduction\b/im.test(raw)) {
-    parts.push("### Reproduction\n- **Expected:** <correct behavior>\n- **Actual:** <current failure>");
+    parts.push("### Reproduction\n- **Expected:** \n- **Actual:** ");
   }
   if (!hasConstraint && !hasConstraintHeading) {
     parts.push(
-      "### Constraints\n- Minimal diff; keep unrelated code and public signatures unchanged.\n- Prefer positive, explicit target patterns.\n- Non-goals: <what to skip>",
+      "### Constraints\n- Minimal diff; keep unrelated code and public signatures unchanged.\n- Prefer positive, explicit target patterns.",
     );
   }
   if (!hasVerify && !hasVerifyHeading) {

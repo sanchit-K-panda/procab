@@ -344,8 +344,6 @@ const STRUCTURE_RULES: readonly RegexRule[] = [
 ];
 
 const ALL_RULES: readonly RegexRule[] = [...FILLER_RULES, ...AMBIGUOUS_RULES, ...STRUCTURE_RULES];
-const SENTENCE_SPLIT_RE = /(?<=[.!?])\s+|\n+/;
-const WORD_RE = /[A-Za-z0-9_'-]+/g;
 
 function isSentenceStart(text: string, pos: number): boolean {
   if (pos === 0) return true;
@@ -368,7 +366,7 @@ function isFollowedByQuantifier(text: string, end: number): boolean {
 export function runInlineLintRules(
   text: string,
   masked: readonly TextRange[],
-  maxRunonWords = 38,
+  _maxRunonWords = 38,
 ): PromptDiagnostic[] {
   const diagnostics: PromptDiagnostic[] = [];
   let counter = 0;
@@ -418,65 +416,6 @@ export function runInlineLintRules(
         score: rule.score,
       });
     }
-  }
-
-  // Flag overly dense run-on sentences ("Lost in the Middle" risk).
-  let searchFrom = 0;
-  for (const chunk of text.split(SENTENCE_SPLIT_RE)) {
-    if (!chunk) continue;
-    const idx = text.indexOf(chunk, searchFrom);
-    if (idx === -1) continue;
-    searchFrom = idx + chunk.length;
-
-    const trimmedStartLen = chunk.length - chunk.trimStart().length;
-    const stripped = chunk.trim();
-    if (!stripped || stripped.startsWith("-") || stripped.startsWith("*") || stripped.startsWith("#")) continue;
-    if (isOverlappingMasked(idx, idx + chunk.length, masked)) continue;
-
-    const words = stripped.match(WORD_RE) ?? [];
-    if (words.length <= maxRunonWords) continue;
-
-    // Anchor run-on warning near the trailing words so it never swallows leading red filler marks.
-    const trimmedEndLen = chunk.trimEnd().length;
-    const chunkEnd = idx + trimmedEndLen;
-    const wordsArr = [...stripped.matchAll(WORD_RE)];
-    const tailAnchorWord = wordsArr[Math.max(0, wordsArr.length - 2)];
-    const leadStart = tailAnchorWord ? idx + trimmedStartLen + (tailAnchorWord.index ?? 0) : Math.max(idx, chunkEnd - 24);
-    const leadEnd = chunkEnd;
-    if (leadStart >= leadEnd || isOverlappingMasked(leadStart, leadEnd, masked)) continue;
-
-    counter += 1;
-    diagnostics.push({
-      id: `lint-runon-${counter}`,
-      start: leadStart,
-      end: leadEnd,
-      original: text.slice(leadStart, leadEnd),
-      category: "structure",
-      severity: "warning",
-      ruleId: "struct-runon-sentence",
-      title: `Long run-on sentence (${words.length} words)`,
-      message: "Dense multi-clause sentences bury constraints ('Lost in the Middle'). Split into short imperative bullets.",
-      suggestions: [
-        {
-          label: "Split & Structure (MD)",
-          replacement: "",
-          detail: "Transforms the prompt into Task / Constraints / Verification sections.",
-          kind: "replace",
-          action: "structure_md",
-        },
-        {
-          label: "Wrap XML Tags",
-          replacement: "",
-          detail: "Wraps the prompt in <task> / <constraints> / <verification> tags for Claude.",
-          kind: "replace",
-          action: "structure_xml",
-        },
-      ],
-      contrast: "Aim for 12–25 words per sentence or one constraint per bullet.",
-      exampleBefore: "",
-      exampleAfter: "",
-      score: 79,
-    });
   }
 
   return diagnostics;

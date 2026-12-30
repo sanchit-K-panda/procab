@@ -166,13 +166,16 @@ body.overlay-mode #root {
 .cm-scroller {
   overflow: auto;
   line-height: 1.78;
-  padding: 20px 22px;
+  padding: 18px 20px;
   font-family: var(--font-ui);
+  cursor: text;
 }
 
 .cm-content {
+  min-height: 100%;
   caret-color: var(--red);
   padding: 0;
+  cursor: text;
 }
 
 .cm-line {

@@ -16,8 +16,11 @@ import {
   AiConfigSchema,
   chooseOllamaModel,
   formatSurfaceLabel,
+  isAiOrCodingSurface,
+  isIgnoredFieldMeta,
   listOllamaModels,
   looksLikePrompt,
+  looksLikeScreenDump,
   NewVocabEntryInputSchema,
   rewriteWithAi,
   warmOllamaModel,
@@ -276,9 +279,10 @@ function createOverlayWindow(): BrowserWindow {
 }
 
 function setOverlayStage(stage: OverlayStage, fromRenderer = false): void {
+  const prevStage = overlayStage;
   const wasVisible = overlayWindow?.isVisible() ?? false;
   const shouldBeVisible = overlayConfig.enabled || stage === "card";
-  if (overlayStage === stage && wasVisible === shouldBeVisible) {
+  if (prevStage === stage && wasVisible === shouldBeVisible) {
     return;
   }
   overlayStage = stage;
@@ -300,6 +304,10 @@ function setOverlayStage(stage: OverlayStage, fromRenderer = false): void {
     overlayWindow.show();
     overlayWindow.focus();
   } else if (overlayConfig.enabled) {
+    overlayWindow.setIgnoreMouseEvents(true, { forward: true });
+    if (prevStage === "card" && overlayWindow.isFocused()) {
+      overlayWindow.blur();
+    }
     if (!wasVisible) {
       overlayWindow.setAlwaysOnTop(true, "screen-saver");
       overlayWindow.showInactive();
@@ -384,7 +392,7 @@ function startUiaWatcher(): void {
       "-IgnorePid",
       String(process.pid),
       "-IntervalMs",
-      "420",
+      "220",
     ],
     { windowsHide: true, stdio: ["pipe", "pipe", "ignore"] },
   );
@@ -417,31 +425,37 @@ function startUiaWatcher(): void {
           }
           continue;
         }
-        // Pause external overrides while the user is actively typing inside the expanded overlay.
-        if (overlayExpanded && overlayWindow?.isFocused()) continue;
+        // Never overwrite or steal cursor while the user has the Quick-Fix Card open!
+        if (overlayStage === "card") continue;
         if (raw.type !== "focus_text" || typeof raw.text !== "string") continue;
         const processName = raw.processName ?? "";
         const fieldName = raw.fieldName ?? "";
+        const meta = { processName, fieldName };
+        if (isIgnoredFieldMeta(meta)) continue;
         const surfaceLabel = formatSurfaceLabel(processName);
         const hwnd = typeof raw.hwnd === "number" ? raw.hwnd : 0;
         const pid = typeof raw.pid === "number" ? raw.pid : 0;
+        const isAiSurface = isAiOrCodingSurface(meta);
+
         if (!raw.text.trim()) {
-          // Focused editable input box is empty — clear the overlay instead of keeping stale text.
+          if (hwnd > 0 && isAiSurface) {
+            lastFocusTarget = { hwnd, pid, processName, surfaceLabel, fieldName, text: "" };
+          }
           overlayWindow?.webContents.send("procab:focus:changed", {
             processName,
             surfaceLabel,
             fieldName,
             text: "",
-            hwnd,
+            hwnd: isAiSurface ? hwnd : 0,
           });
           continue;
         }
-        const isPrompt = looksLikePrompt(
-          raw.text,
-          { processName, fieldName },
-          overlayConfig.promptOnly,
-        );
-        if (!isPrompt) continue;
+        if (looksLikeScreenDump(raw.text)) continue;
+
+        // Detect AI / coding prompt boxes immediately on the very first word (zero 4-word wait);
+        // keep the stricter promptOnly filter on general apps so casual chats stay quiet.
+        const shouldTrack = isAiSurface || looksLikePrompt(raw.text, meta, overlayConfig.promptOnly);
+        if (!shouldTrack) continue;
         lastFocusTarget = {
           hwnd,
           pid,
@@ -718,22 +732,42 @@ function registerIpc(store: DesktopDb): void {
     setOverlayExpanded(false);
   });
 
-  // Explicitly user-triggered paste back into the previously focused window (Antigravity / Claude / ChatGPT).
+  // Hide the overlay HWND completely while pasting so Windows returns foreground ownership cleanly to target app,
+  // then re-show the compact orb inactive afterward.
+  const hideOverlayAndSend = async (hwnd: number, keys: "replace" | "^v"): Promise<boolean> => {
+    overlayStage = "orb";
+    overlayExpanded = false;
+    if (overlayWindow && !overlayWindow.isDestroyed()) {
+      const cur = overlayWindow.getBounds();
+      const { width, height } = getStageDimensions("orb");
+      if (cur.width !== width || cur.height !== height) {
+        const nextBounds = clampOverlayBounds(cur.x + cur.width / 2, cur.y + cur.height, width, height);
+        overlayWindow.setBounds(nextBounds, false);
+      }
+      overlayWindow.setIgnoreMouseEvents(true, { forward: true });
+      overlayWindow.hide();
+    }
+    emitOverlayState(true);
+    await new Promise((r) => setTimeout(r, 35));
+    const ok = await sendKeysToWindow(hwnd, keys);
+    if (overlayConfig.enabled && overlayWindow && !overlayWindow.isDestroyed() && !isQuitting) {
+      overlayWindow.setIgnoreMouseEvents(true, { forward: true });
+      overlayWindow.setAlwaysOnTop(true, "screen-saver");
+      overlayWindow.showInactive();
+    }
+    return ok;
+  };
+
   ipcMain.handle("procab:overlay:pasteBack", (_evt, text) => {
     const parsed = z.string().parse(text);
     lastClipboardText = parsed;
     clipboard.writeText(parsed);
-    setOverlayExpanded(false);
     const hwnd = lastFocusTarget?.hwnd ?? 0;
-    return new Promise<boolean>((resolve) => {
-      setTimeout(() => {
-        void sendKeysToWindow(hwnd, "^v").then(resolve);
-      }, 45);
-    });
+    return hideOverlayAndSend(hwnd, "^v");
   });
 
-  // Explicitly user-triggered full text-box replacement (^a^v) preserving the user's prior clipboard.
-  ipcMain.handle("procab:overlay:replaceInBox", (_evt, text) => {
+  // Explicitly user-triggered full text-box replacement (Ctrl+A, Ctrl+V) preserving the user's prior clipboard.
+  ipcMain.handle("procab:overlay:replaceInBox", async (_evt, text) => {
     const parsed = z.string().parse(text);
     const prevClip = (() => {
       try {
@@ -744,19 +778,13 @@ function registerIpc(store: DesktopDb): void {
     })();
     lastClipboardText = parsed;
     clipboard.writeText(parsed);
-    setOverlayExpanded(false);
     const hwnd = lastFocusTarget?.hwnd ?? 0;
-    return new Promise<boolean>((resolve) => {
-      setTimeout(() => {
-        void sendKeysToWindow(hwnd, "^a^v").then((ok) => {
-          setTimeout(() => {
-            lastClipboardText = prevClip;
-            clipboard.writeText(prevClip);
-          }, 180);
-          resolve(ok);
-        });
-      }, 45);
-    });
+    const ok = await hideOverlayAndSend(hwnd, "replace");
+    setTimeout(() => {
+      lastClipboardText = prevClip;
+      clipboard.writeText(prevClip);
+    }, 260);
+    return ok;
   });
 }
 
@@ -770,15 +798,19 @@ if (!gotLock) {
     if (process.platform === "win32") {
       app.setAppUserModelId("com.procab.studio");
     }
+    // Spawn UIA watcher immediately in parallel with WASM SQLite + window boot to hide PowerShell's ~1.2s CLR startup.
+    startUiaWatcher();
     const dbPath = path.join(app.getPath("userData"), "procab.db");
     db = await DesktopDb.open(dbPath);
     overlayConfig = db.getOverlayConfig();
+    if (!overlayConfig.liveFocusWatch) {
+      stopUiaWatcher();
+    }
     registerIpc(db);
     mainWindow = createMainWindow();
     overlayWindow = createOverlayWindow();
     setupTray();
     startClipboardWatcher();
-    startUiaWatcher();
 
     // Auto-select fast local model (e.g. 1.5b over 7b on CPU) and preload into RAM so first AI click doesn't time out.
     void (async () => {
