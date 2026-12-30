@@ -1,0 +1,12 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "noEmit": true,
+    "baseUrl": "../..",
+    "types": ["node"],
+    "paths": {
+      "@procab/engine": ["packages/engine/src/index.ts"]
+    }
+  },
+  "include": ["electron/**/*.ts", "../../packages/engine/src/**/*.ts"]
+}

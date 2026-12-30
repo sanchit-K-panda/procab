@@ -1,0 +1,395 @@
+@import "tailwindcss";
+
+@theme {
+  --font-sans: "Arial Black", "Segoe UI Black", "Segoe UI", system-ui, sans-serif;
+  --font-ui: "Segoe UI", system-ui, -apple-system, sans-serif;
+  --font-mono: "Cascadia Mono", "Cascadia Code", Consolas, ui-monospace, monospace;
+}
+
+/* ============================================================================
+ * PROCAB — NEOBRUTALIST CRAYON DESIGN SYSTEM
+ * Palette strictly disciplined to Paper White + Carbon Black + Signal Red.
+ * Zero blur glass. Zero neon teal/purple gradients. Pure zine/ink energy.
+ * ============================================================================ */
+:root {
+  color-scheme: light;
+  --paper: #f4f1ea;
+  --paper-bright: #ffffff;
+  --paper-dim: #e8e3d9;
+  --ink: #0d0d0d;
+  --ink-soft: #2e2c28;
+  --ink-muted: #5a564f;
+  --red: #e61e14;
+  --red-hot: #ff2216;
+  --red-wash: rgba(230, 30, 20, 0.14);
+  --red-wash-strong: rgba(230, 30, 20, 0.28);
+  --yellow: #ffd600;
+  --yellow-border: #b38600;
+  --yellow-wash: rgba(255, 214, 0, 0.34);
+  --green: #16a34a;
+  --green-dark: #14532d;
+  --green-wash: rgba(22, 163, 74, 0.18);
+  --ink-wash: rgba(13, 13, 13, 0.08);
+  --ink-wash-strong: rgba(13, 13, 13, 0.15);
+
+  --shadow-sm: 2px 2px 0px var(--ink);
+  --shadow-md: 4px 4px 0px var(--ink);
+  --shadow-lg: 6px 6px 0px var(--ink);
+  --shadow-red: 4px 4px 0px var(--red);
+  --border-w: 2.5px;
+}
+
+* {
+  box-sizing: border-box;
+  scrollbar-width: thin;
+  scrollbar-color: var(--ink) var(--paper-dim);
+}
+
+*::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+
+*::-webkit-scrollbar-track {
+  background: var(--paper-dim);
+  border-left: 2px solid var(--ink);
+}
+
+*::-webkit-scrollbar-thumb {
+  background: var(--ink);
+  border: 2px solid var(--paper-dim);
+}
+
+*::-webkit-scrollbar-thumb:hover {
+  background: var(--red);
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+  font-family: var(--font-ui);
+  color: var(--ink);
+  -webkit-font-smoothing: antialiased;
+}
+
+/* Transparent body strictly for the Wispr-style floating overlay window */
+body.overlay-mode,
+body.overlay-mode #root {
+  background: transparent !important;
+  overflow: hidden;
+}
+
+/* Paper grain texture background for the full Studio window */
+.paper-canvas {
+  background-color: var(--paper);
+  background-image:
+    radial-gradient(rgba(13, 13, 13, 0.08) 1px, transparent 1px),
+    linear-gradient(to right, rgba(13, 13, 13, 0.03) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(13, 13, 13, 0.03) 1px, transparent 1px);
+  background-size: 20px 20px, 40px 40px, 40px 40px;
+}
+
+/* Brutalist Ink Card & Interactive Press Physics */
+.brutal-card {
+  background: var(--paper-bright);
+  border: var(--border-w) solid var(--ink);
+  box-shadow: var(--shadow-md);
+}
+
+.brutal-card-sm {
+  background: var(--paper-bright);
+  border: 2px solid var(--ink);
+  box-shadow: var(--shadow-sm);
+}
+
+.brutal-card-red {
+  background: var(--paper-bright);
+  border: var(--border-w) solid var(--ink);
+  box-shadow: var(--shadow-red);
+}
+
+.brutal-press {
+  transition: transform 90ms ease, box-shadow 90ms ease, background 90ms ease;
+}
+
+.brutal-press:hover:not(:disabled) {
+  transform: translate(-1px, -1px);
+  box-shadow: 5px 5px 0px var(--ink);
+}
+
+.brutal-press:active:not(:disabled) {
+  transform: translate(2px, 2px);
+  box-shadow: 1px 1px 0px var(--ink);
+}
+
+/* Rough crayon edge helper using inline SVG filter */
+.crayon-edge {
+  filter: url(#procab-crayon-filter);
+}
+
+.crayon-edge-soft {
+  filter: url(#procab-crayon-soft);
+}
+
+/* Display headline style */
+.font-display {
+  font-family: var(--font-sans);
+  letter-spacing: -0.025em;
+}
+
+/* Windows 11 frameless drag regions */
+.app-drag-region {
+  -webkit-app-region: drag;
+}
+
+.app-no-drag {
+  -webkit-app-region: no-drag;
+}
+
+/* CodeMirror 6 — Raw Editorial Paper & Red-Pencil Skin */
+.cm-editor {
+  height: 100%;
+  background: transparent;
+  color: var(--ink);
+  font-family: var(--font-ui);
+  font-size: 16px;
+  font-weight: 500;
+  outline: none !important;
+}
+
+.cm-editor.cm-focused {
+  outline: none !important;
+}
+
+.cm-scroller {
+  overflow: auto;
+  line-height: 1.78;
+  padding: 20px 22px;
+  font-family: var(--font-ui);
+}
+
+.cm-content {
+  caret-color: var(--red);
+  padding: 0;
+}
+
+.cm-line {
+  padding: 0 2px;
+}
+
+.cm-cursor {
+  border-left: 3px solid var(--red) !important;
+}
+
+.cm-selectionBackground {
+  background: rgba(230, 30, 20, 0.2) !important;
+}
+
+.cm-placeholder {
+  color: var(--ink-muted) !important;
+  font-style: italic;
+}
+
+/* Masked code spans look like stamped black-outlined typewriter chips */
+.pc-code-masked {
+  font-family: var(--font-mono);
+  font-size: 0.88em;
+  font-weight: 600;
+  background: var(--paper-dim);
+  border: 1.5px solid var(--ink);
+  padding: 0 4px;
+  color: var(--ink);
+}
+
+/* Semantic 3-Color Traffic-Light Marker System:
+ * RED    = Remove completely (filler, fluff, hedges)
+ * YELLOW = Change / upgrade (vocab, vague words, structure)
+ * GREEN  = Good / keep (strong engineering terms already used)
+ */
+.pc-mark {
+  cursor: pointer;
+  padding: 1px 1px;
+  transition: background 100ms ease, box-shadow 100ms ease;
+}
+
+/* YELLOW — VOCAB: upgrade phrase to sharper term */
+.pc-mark-vocab {
+  background: var(--yellow-wash);
+  border-bottom: 3px solid var(--yellow-border);
+}
+
+/* YELLOW — AMBIGUOUS: vague word needing concrete criteria */
+.pc-mark-ambiguous {
+  background: var(--yellow-wash);
+  text-decoration: underline wavy var(--yellow-border) 2.5px;
+  text-underline-offset: 4px;
+}
+
+/* RED — FILLER: remove completely */
+.pc-mark-filler {
+  background: repeating-linear-gradient(-45deg,
+      rgba(230, 30, 20, 0.11),
+      rgba(230, 30, 20, 0.11) 4px,
+      transparent 4px,
+      transparent 8px);
+  border-bottom: 2.5px dashed var(--red);
+  text-decoration: line-through rgba(230, 30, 20, 0.45) 1.5px;
+}
+
+/* YELLOW — STRUCTURE: reorganize or sharpen requirement */
+.pc-mark-structure {
+  background: var(--yellow-wash);
+  text-decoration: underline double var(--ink) 2px;
+  text-underline-offset: 4px;
+}
+
+/* YELLOW + RED WAVY — SPELLING: offline Hunspell typo fix */
+.pc-mark-spelling {
+  background: rgba(255, 214, 0, 0.22);
+  text-decoration: underline wavy var(--red) 2px;
+  text-underline-offset: 4px;
+}
+
+/* GREEN — STRENGTH: strong technical phrasing — KEEP! */
+.pc-mark-strength {
+  background: var(--green-wash);
+  border-bottom: 3px solid var(--green);
+}
+
+.pc-mark-active {
+  outline: 2.5px solid var(--ink);
+  outline-offset: 1px;
+}
+
+/* CodeMirror native hover tooltip — Brutalist Crayon Popover */
+.cm-tooltip {
+  border: 2.5px solid var(--ink) !important;
+  background: var(--paper-bright) !important;
+  color: var(--ink) !important;
+  border-radius: 0 !important;
+  box-shadow: 5px 5px 0px var(--ink) !important;
+  overflow: hidden;
+  z-index: 80 !important;
+}
+
+/* CodeMirror Merge Diff View */
+.cm-mergeView {
+  height: 100%;
+  overflow: hidden;
+}
+
+.cm-mergeViewEditors {
+  height: 100%;
+}
+
+.cm-mergeViewEditor {
+  background: var(--paper-bright);
+  border: 2px solid var(--ink);
+  overflow: hidden;
+}
+
+.cm-changedLine {
+  background: rgba(230, 30, 20, 0.07) !important;
+}
+
+.cm-deletedChunk {
+  background: rgba(13, 13, 13, 0.09) !important;
+}
+
+.cm-changedText {
+  background: rgba(230, 30, 20, 0.22) !important;
+  font-weight: 700;
+}
+
+.tok-heading {
+  color: var(--red);
+  font-weight: 900;
+}
+
+.tok-tagName {
+  color: var(--red);
+  font-weight: 800;
+}
+
+/* cmdk Command Palette */
+[cmdk-root] {
+  width: 100%;
+}
+
+[cmdk-input] {
+  width: 100%;
+  background: var(--paper-bright);
+  color: var(--ink);
+  border: none;
+  outline: none;
+  font-size: 14px;
+  font-weight: 600;
+  padding: 14px 16px;
+}
+
+[cmdk-input]::placeholder {
+  color: var(--ink-muted);
+  font-weight: 500;
+}
+
+[cmdk-item] {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 9px 12px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ink);
+  cursor: pointer;
+  border: 2px solid transparent;
+}
+
+[cmdk-item][data-selected="true"] {
+  background: var(--red);
+  color: #ffffff;
+  border-color: var(--ink);
+  box-shadow: 2px 2px 0px var(--ink);
+}
+
+[cmdk-item][data-selected="true"] svg,
+[cmdk-item][data-selected="true"] span {
+  color: #ffffff !important;
+}
+
+[cmdk-group-heading] {
+  font-size: 10px;
+  font-weight: 900;
+  text-transform: uppercase;
+  letter-spacing: 0.1em;
+  color: var(--ink-muted);
+  padding: 8px 12px 4px;
+}
+
+/* Custom brutalist checkbox */
+.brutal-check {
+  appearance: none;
+  width: 16px;
+  height: 16px;
+  border: 2px solid var(--ink);
+  border-radius: 5px;
+  background: var(--paper-bright);
+  cursor: pointer;
+  display: grid;
+  place-items: center;
+  transition: background 100ms ease;
+}
+
+.brutal-check:checked {
+  background: #16a34a;
+}
+
+.brutal-check:checked::after {
+  content: "✓";
+  color: #fff;
+  font-size: 11px;
+  font-weight: 900;
+  line-height: 1;
+}

@@ -1,0 +1,197 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
+import {
+  AiClientError,
+  chooseOllamaModel,
+  cleanRewriteText,
+  listOllamaModels,
+  rewriteWithAi,
+  warmOllamaModel,
+  type AiConfig,
+} from "@procab/engine";
+
+const baseConfig: AiConfig = {
+  provider: "ollama",
+  ollamaUrl: "http://127.0.0.1:11434",
+  ollamaModel: "qwen2.5-coder:1.5b",
+  apiBaseUrl: "https://api.openai.com/v1",
+  apiModel: "gpt-4o-mini",
+  apiKey: "",
+  timeoutMs: 5000,
+};
+
+/** NDJSON chunks exactly like Ollama's streaming /api/chat. */
+function ndjsonResponse(parts: readonly string[]): Response {
+  const enc = new TextEncoder();
+  const lines = parts.map((p) => JSON.stringify({ message: { content: p }, done: false }) + "\n");
+  lines.push(JSON.stringify({ done: true }) + "\n");
+  const stream = new ReadableStream<Uint8Array>({
+    start(controller) {
+      for (const l of lines) controller.enqueue(enc.encode(l));
+      controller.close();
+    },
+  });
+  return new Response(stream, { status: 200 });
+}
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+  vi.useRealTimers();
+});
+
+describe("Ollama & AI adapter", () => {
+  it("lists installed Ollama models cleanly", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue({
+        ok: true,
+        json: async () => ({ models: [{ name: "qwen2.5-coder:7b" }, { name: "deepseek-r1:8b" }] }),
+      }),
+    );
+    const res = await listOllamaModels(baseConfig.ollamaUrl);
+    expect(res.online).toBe(true);
+    expect(res.models).toEqual(["qwen2.5-coder:7b", "deepseek-r1:8b"]);
+  });
+
+  it("handles offline Ollama gracefully", async () => {
+    vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new Error("ECONNREFUSED")));
+    const res = await listOllamaModels(baseConfig.ollamaUrl);
+    expect(res.online).toBe(false);
+    expect(res.models).toEqual([]);
+    expect(res.error).toContain("Ollama");
+  });
+
+  it("streams a plain-text rewrite from a small local model with tight limits", async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValue(ndjsonResponse(["Here's the rewritten prompt:\n", "Debounce the search input ", "(300 ms)."]));
+    vi.stubGlobal("fetch", fetchMock);
+
+    const out = await rewriteWithAi("wait after typing before calling search API", "surgical", baseConfig);
+    expect(out.provider).toBe("ollama");
+    expect(out.model).toBe("qwen2.5-coder:1.5b");
+    expect(out.rewritten).toBe("Debounce the search input (300 ms).");
+
+    const body = JSON.parse((fetchMock.mock.calls[0]?.[1] as { body: string }).body) as Record<string, unknown>;
+    expect(body.stream).toBe(true);
+    expect(body.format).toBeUndefined();
+    expect(body.keep_alive).toBe("30m");
+    expect(body.options).toMatchObject({ num_ctx: 2048 });
+    expect((body.options as { num_predict: number }).num_predict).toBeLessThanOrEqual(512);
+  });
+
+  it("still validates the JSON contract with Zod when a model returns JSON", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue({
+        ok: true,
+        json: async () => ({
+          message: {
+            content: JSON.stringify({
+              rewritten: "Debounce the search input (300ms) and eliminate the N+1 query.",
+              summary: "Replaced vague timing and loop phrases with exact terms.",
+              changes: [{ before: "wait after typing", after: "debounce (300ms)", why: "Exact rate-control term" }],
+            }),
+          },
+        }),
+      }),
+    );
+    const out = await rewriteWithAi("wait after typing before calling search API", "surgical", baseConfig);
+    expect(out.rewritten).toContain("Debounce");
+    expect(out.changes).toHaveLength(1);
+  });
+
+  it("rejects malformed schema responses with typed AiClientError", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue({
+        ok: true,
+        json: async () => ({ message: { content: '{"wrong_field": 123}' } }),
+      }),
+    );
+    await expect(rewriteWithAi("test prompt", "concise", baseConfig)).rejects.toMatchObject({
+      name: "AiClientError",
+      code: "invalid_output",
+    } satisfies Partial<AiClientError>);
+  });
+
+  it("reports a timeout (not 'unreachable') when the model never answers", async () => {
+    vi.useFakeTimers();
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(
+        (_url: string, init: { signal: AbortSignal }) =>
+          new Promise((_resolve, reject) => {
+            init.signal.addEventListener("abort", () =>
+              reject(Object.assign(new Error("aborted"), { name: "AbortError" })),
+            );
+          }),
+      ),
+    );
+    const pending = rewriteWithAi("fix this", "surgical", baseConfig);
+    const assertion = expect(pending).rejects.toMatchObject({ code: "timeout" });
+    await vi.advanceTimersByTimeAsync(45_001);
+    await assertion;
+  });
+
+  it("fails closed when provider is off or cloud API key is missing", async () => {
+    await expect(rewriteWithAi("test", "concise", { ...baseConfig, provider: "off" })).rejects.toMatchObject({
+      code: "disabled",
+    });
+    await expect(
+      rewriteWithAi("test", "concise", { ...baseConfig, provider: "openai_compat", apiKey: "" }),
+    ).rejects.toMatchObject({ code: "missing_key" });
+  });
+
+  it("warms the model with an empty prompt and keep_alive", async () => {
+    const fetchMock = vi.fn().mockResolvedValue({ ok: true });
+    vi.stubGlobal("fetch", fetchMock);
+    await expect(warmOllamaModel("http://127.0.0.1:11434/", "qwen2.5-coder:1.5b")).resolves.toBe(true);
+    const [url, init] = fetchMock.mock.calls[0] as [string, { body: string }];
+    expect(url).toBe("http://127.0.0.1:11434/api/generate");
+    expect(JSON.parse(init.body)).toMatchObject({ model: "qwen2.5-coder:1.5b", prompt: "", keep_alive: "30m" });
+  });
+
+  it("returns false from warm-up when Ollama is down", async () => {
+    vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new Error("ECONNREFUSED")));
+    await expect(warmOllamaModel("http://127.0.0.1:11434", "x")).resolves.toBe(false);
+  });
+});
+
+describe("chooseOllamaModel", () => {
+  const installed = ["qwen2.5-coder:7b", "qwen2.5-coder:1.5b", "deepseek-r1:8b", "glm-5:cloud"];
+
+  it("prefers the fast 1.5b model over a configured 7b on CPU", () => {
+    expect(chooseOllamaModel("qwen2.5-coder:7b", installed)).toBe("qwen2.5-coder:1.5b");
+  });
+
+  it("keeps an already-fast configured model", () => {
+    expect(chooseOllamaModel("qwen2.5-coder:1.5b", installed)).toBe("qwen2.5-coder:1.5b");
+  });
+
+  it("never picks reasoning, cloud or embedding models when a plain model exists", () => {
+    expect(chooseOllamaModel("deepseek-r1:8b", ["deepseek-r1:8b", "glm-5:cloud", "nomic-embed-text", "llama3.1:8b"])).toBe(
+      "llama3.1:8b",
+    );
+  });
+
+  it("falls back to the configured big model when nothing smaller exists", () => {
+    expect(chooseOllamaModel("qwen2.5-coder:7b", ["qwen2.5-coder:7b"])).toBe("qwen2.5-coder:7b");
+  });
+
+  it("returns null when nothing is installed", () => {
+    expect(chooseOllamaModel("qwen2.5-coder:1.5b", [])).toBeNull();
+  });
+});
+
+describe("cleanRewriteText", () => {
+  it("strips preambles, fences, leaked findings headers, and wrapping quotes", () => {
+    expect(cleanRewriteText("Here is the rewritten prompt:\n```\nUse strict types.\n```")).toBe("Use strict types.");
+    expect(cleanRewriteText('"Use strict types."')).toBe("Use strict types.");
+    expect(cleanRewriteText("<user_prompt>Cut filler.</user_prompt>")).toBe("Cut filler.");
+    expect(
+      cleanRewriteText(
+        'Deterministic findings (apply where correct):\n- "clean" -> Explicit criteria (Use rules.)\n\nConvert the logo to WebP.',
+      ),
+    ).toBe("Convert the logo to WebP.");
+  });
+});

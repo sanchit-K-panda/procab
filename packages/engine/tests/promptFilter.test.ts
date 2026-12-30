@@ -1,0 +1,94 @@
+import { describe, expect, it } from "vitest";
+import { formatSurfaceLabel, looksLikePrompt, looksLikeScreenDump } from "@procab/engine";
+
+describe("looksLikePrompt", () => {
+  it("accepts Antigravity ComboBox message input once 4+ words are typed", () => {
+    expect(
+      looksLikePrompt("ok so make it overlay on all apps", {
+        processName: "Antigravity IDE",
+        fieldName: "Message input",
+      }),
+    ).toBe(true);
+  });
+
+  it("accepts browser ChatGPT/Claude prompt boxes and tech prompts anywhere", () => {
+    expect(
+      looksLikePrompt("help me refactor this function with guard clauses", {
+        processName: "chrome",
+        fieldName: "Ask anything",
+      }),
+    ).toBe(true);
+    expect(
+      looksLikePrompt("make the checkout api endpoint idempotent and strict types", {
+        processName: "notepad",
+        fieldName: "Text Editor",
+      }),
+    ).toBe(true);
+  });
+
+  it("filters out address bars, passwords, URLs, JSON blobs, commands, and casual chats", () => {
+    expect(
+      looksLikePrompt("hello world how are you doing today", {
+        processName: "chrome",
+        fieldName: "Address and search bar",
+      }),
+    ).toBe(false);
+    expect(
+      looksLikePrompt("https://chatgpt.com/c/12345", {
+        processName: "chrome",
+        fieldName: "Message",
+      }),
+    ).toBe(false);
+    expect(
+      looksLikePrompt('{"token":"abc","ok":true}', {
+        processName: "Antigravity IDE",
+        fieldName: "Message input",
+      }),
+    ).toBe(false);
+    expect(
+      looksLikePrompt("npm run build --watch", {
+        processName: "WindowsTerminal",
+        fieldName: "Terminal",
+      }),
+    ).toBe(false);
+    expect(
+      looksLikePrompt("hey bro are we getting pizza tonight at eight", {
+        processName: "WhatsApp",
+        fieldName: "Type a message",
+      }),
+    ).toBe(false);
+  });
+
+  it("allows short classic prompts like 'fix this' and formats labels cleanly", () => {
+    expect(
+      looksLikePrompt("Fix this!", { processName: "Antigravity IDE", fieldName: "Message input" }),
+    ).toBe(true);
+    expect(formatSurfaceLabel("Antigravity IDE")).toBe("ANTIGRAVITY");
+    expect(formatSurfaceLabel("msedge")).toBe("EDGE");
+    expect(formatSurfaceLabel("chrome")).toBe("CHROME");
+    expect(formatSurfaceLabel("claude")).toBe("CLAUDE");
+  });
+
+  it("rejects full-screen UI chrome dumps while allowing multi-line prompts", () => {
+    const dump = [
+      "Toggle Sidebar",
+      "Search Conversations",
+      "More actions",
+      "New Conversation",
+      "Load older messages",
+      "Conversation Log",
+      "Agent said",
+      "Every bug from your screenshot is fixed and rebuilt",
+    ].join("\n");
+    expect(looksLikeScreenDump(dump)).toBe(true);
+    expect(
+      looksLikePrompt(dump, { processName: "Antigravity IDE", fieldName: "Message input" }),
+    ).toBe(false);
+
+    const realMultiLine = "Refactor parseConfig to use strict types.\nAdd boundary value tests.\nReturn typed errors.";
+    expect(looksLikeScreenDump(realMultiLine)).toBe(false);
+    expect(
+      looksLikePrompt(realMultiLine, { processName: "Antigravity IDE", fieldName: "Message input" }),
+    ).toBe(true);
+  });
+});

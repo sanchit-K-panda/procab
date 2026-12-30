@@ -1,0 +1,820 @@
+import {
+  app,
+  BrowserWindow,
+  clipboard,
+  globalShortcut,
+  ipcMain,
+  Menu,
+  nativeImage,
+  screen,
+  Tray,
+} from "electron";
+import { execFile, spawn, type ChildProcess } from "node:child_process";
+import path from "node:path";
+import { z } from "zod";
+import {
+  AiConfigSchema,
+  chooseOllamaModel,
+  formatSurfaceLabel,
+  listOllamaModels,
+  looksLikePrompt,
+  NewVocabEntryInputSchema,
+  rewriteWithAi,
+  warmOllamaModel,
+  type AnalysisReport,
+  type RewriteMode,
+} from "@procab/engine";
+import { DesktopDb, type OverlayConfig } from "./db";
+
+let mainWindow: BrowserWindow | null = null;
+let overlayWindow: BrowserWindow | null = null;
+let tray: Tray | null = null;
+let db: DesktopDb | null = null;
+let isQuitting = false;
+
+type OverlayStage = "orb" | "pill" | "card";
+
+let overlayStage: OverlayStage = "orb";
+let overlayExpanded = false;
+let overlayConfig: OverlayConfig = {
+  enabled: true,
+  clipboardWatch: true,
+  liveFocusWatch: true,
+  promptOnly: true,
+};
+let clipboardTimer: ReturnType<typeof setInterval> | null = null;
+let lastClipboardText = "";
+let activeAiAbort: AbortController | null = null;
+let uiaProc: ChildProcess | null = null;
+let uiaStdoutBuffer = "";
+let uiaCmdSeq = 0;
+const uiaPendingCmds = new Map<number, (ok: boolean) => void>();
+let lastFocusTarget: {
+  hwnd: number;
+  pid: number;
+  processName: string;
+  surfaceLabel: string;
+  fieldName: string;
+  text: string;
+} | null = null;
+
+// Orb and pill share one transparent HWND size so orb <-> pill NEVER triggers a Windows DWM resize hitch.
+const COMPACT_WIDTH = 316;
+const COMPACT_HEIGHT = 104;
+const CARD_WIDTH = 636;
+const CARD_HEIGHT = 548;
+const BOTTOM_MARGIN = 14;
+const MAX_CLIPBOARD_LEN = 20_000;
+
+function getStageDimensions(stage: OverlayStage): { width: number; height: number } {
+  if (stage === "card") return { width: CARD_WIDTH, height: CARD_HEIGHT };
+  return { width: COMPACT_WIDTH, height: COMPACT_HEIGHT };
+}
+
+// Native PNG/ICO icons (Electron nativeImage does NOT decode svg+xml data URLs on Windows).
+function loadAppIcon() {
+  const file = process.platform === "win32" ? "icon.ico" : "icon.png";
+  const icoPath = path.join(__dirname, "assets", file);
+  const pngPath = path.join(__dirname, "assets", "icon.png");
+  const primary = nativeImage.createFromPath(icoPath);
+  return primary.isEmpty() ? nativeImage.createFromPath(pngPath) : primary;
+}
+
+function loadTrayIcon() {
+  const trayPath = path.join(__dirname, "assets", "tray.png");
+  const trayImg = nativeImage.createFromPath(trayPath);
+  if (!trayImg.isEmpty()) return trayImg.resize({ width: 16, height: 16 });
+  return loadAppIcon().resize({ width: 16, height: 16 });
+}
+
+function clampOverlayBounds(centerX: number, bottomY: number, width: number, height: number) {
+  const workArea = screen.getDisplayNearestPoint({ x: Math.round(centerX), y: Math.round(bottomY) }).workArea;
+  const x = Math.round(Math.max(workArea.x + 6, Math.min(workArea.x + workArea.width - width - 6, centerX - width / 2)));
+  const y = Math.round(Math.max(workArea.y + 6, Math.min(workArea.y + workArea.height - height - 6, bottomY - height)));
+  return { x, y, width, height };
+}
+
+function getDefaultOverlayAnchor(): { centerX: number; bottomY: number } {
+  const workArea = screen.getPrimaryDisplay().workArea;
+  return {
+    centerX: workArea.x + workArea.width / 2,
+    bottomY: workArea.y + workArea.height - BOTTOM_MARGIN,
+  };
+}
+
+function emitOverlayState(includeOverlay = true): void {
+  if (includeOverlay) {
+    overlayWindow?.webContents.send("procab:overlay:state", {
+      expanded: overlayExpanded,
+      stage: overlayStage,
+      config: overlayConfig,
+    });
+  }
+  mainWindow?.webContents.send("procab:overlay:state", {
+    expanded: overlayExpanded,
+    stage: overlayStage,
+    config: overlayConfig,
+  });
+}
+
+function updateTrayMenu(): void {
+  if (!tray) return;
+  tray.setContextMenu(
+    Menu.buildFromTemplate([
+      { label: "Open Procab Studio", click: () => showStudio() },
+      {
+        label: overlayConfig.enabled ? "Hide Floating Pill" : "Show Floating Pill",
+        click: () => {
+          toggleOverlayVisibility();
+        },
+      },
+      {
+        label: "Expand Quick Editor (Ctrl+Shift+Space)",
+        click: () => summonOverlayExpanded(),
+      },
+      {
+        label: "Live Text-Box Watch (All Apps & Web)",
+        type: "checkbox",
+        checked: overlayConfig.liveFocusWatch,
+        click: (menuItem) => {
+          applyOverlayConfig({ ...overlayConfig, liveFocusWatch: menuItem.checked });
+        },
+      },
+      {
+        label: "Prompt-Only Filter",
+        type: "checkbox",
+        checked: overlayConfig.promptOnly,
+        click: (menuItem) => {
+          applyOverlayConfig({ ...overlayConfig, promptOnly: menuItem.checked });
+        },
+      },
+      {
+        label: "Auto-Watch Clipboard",
+        type: "checkbox",
+        checked: overlayConfig.clipboardWatch,
+        click: (menuItem) => {
+          applyOverlayConfig({ ...overlayConfig, clipboardWatch: menuItem.checked });
+        },
+      },
+      { type: "separator" },
+      {
+        label: "Quit",
+        click: () => {
+          isQuitting = true;
+          app.quit();
+        },
+      },
+    ]),
+  );
+}
+
+function createMainWindow(): BrowserWindow {
+  const icon = loadAppIcon();
+  const win = new BrowserWindow({
+    width: 1360,
+    height: 860,
+    minWidth: 980,
+    minHeight: 620,
+    backgroundColor: "#F4F1EA",
+    title: "Procab Studio",
+    icon,
+    titleBarStyle: "hidden",
+    titleBarOverlay: {
+      color: "#FFFFFF",
+      symbolColor: "#0D0D0D",
+      height: 46,
+    },
+    webPreferences: {
+      preload: path.join(__dirname, "preload.cjs"),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: false,
+    },
+  });
+
+  const devUrl = process.env.PROCAB_DEV_URL;
+  if (devUrl) {
+    void win.loadURL(devUrl);
+  } else {
+    void win.loadFile(path.join(__dirname, "../dist/index.html"));
+  }
+
+  win.on("close", (event) => {
+    if (!isQuitting && tray) {
+      event.preventDefault();
+      win.hide();
+    }
+  });
+  win.on("closed", () => {
+    mainWindow = null;
+  });
+
+  return win;
+}
+
+function createOverlayWindow(): BrowserWindow {
+  const anchor = getDefaultOverlayAnchor();
+  const dims = getStageDimensions(overlayStage);
+  const bounds = clampOverlayBounds(anchor.centerX, anchor.bottomY, dims.width, dims.height);
+  const win = new BrowserWindow({
+    ...bounds,
+    frame: false,
+    transparent: true,
+    alwaysOnTop: true,
+    skipTaskbar: true,
+    resizable: false,
+    hasShadow: false,
+    maximizable: false,
+    minimizable: false,
+    fullscreenable: false,
+    show: false,
+    icon: loadAppIcon(),
+    backgroundColor: "#00000000",
+    webPreferences: {
+      preload: path.join(__dirname, "preload.cjs"),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: false,
+    },
+  });
+
+  win.setAlwaysOnTop(true, "screen-saver");
+  win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
+
+  const devUrl = process.env.PROCAB_DEV_URL;
+  if (devUrl) {
+    const sep = devUrl.includes("?") ? "&" : "?";
+    void win.loadURL(`${devUrl}${sep}mode=overlay`);
+  } else {
+    void win.loadFile(path.join(__dirname, "../dist/index.html"), {
+      query: { mode: "overlay" },
+    });
+  }
+
+  win.once("ready-to-show", () => {
+    if (overlayStage !== "card") {
+      win.setIgnoreMouseEvents(true, { forward: true });
+    }
+    if (overlayConfig.enabled && !isQuitting) {
+      win.showInactive();
+    }
+    emitOverlayState();
+  });
+
+  win.on("close", (event) => {
+    if (!isQuitting) {
+      event.preventDefault();
+      win.hide();
+    }
+  });
+
+  win.on("closed", () => {
+    overlayWindow = null;
+  });
+
+  return win;
+}
+
+function setOverlayStage(stage: OverlayStage, fromRenderer = false): void {
+  const wasVisible = overlayWindow?.isVisible() ?? false;
+  const shouldBeVisible = overlayConfig.enabled || stage === "card";
+  if (overlayStage === stage && wasVisible === shouldBeVisible) {
+    return;
+  }
+  overlayStage = stage;
+  overlayExpanded = stage === "card";
+  if (!overlayWindow) {
+    overlayWindow = createOverlayWindow();
+  }
+  const cur = overlayWindow.getBounds();
+  const { width, height } = getStageDimensions(stage);
+  if (cur.width !== width || cur.height !== height) {
+    const anchorX = cur.x + cur.width / 2;
+    const anchorBottom = cur.y + cur.height;
+    const nextBounds = clampOverlayBounds(anchorX, anchorBottom, width, height);
+    overlayWindow.setBounds(nextBounds, false);
+  }
+  if (stage === "card") {
+    overlayWindow.setIgnoreMouseEvents(false);
+    if (!wasVisible) overlayWindow.setAlwaysOnTop(true, "screen-saver");
+    overlayWindow.show();
+    overlayWindow.focus();
+  } else if (overlayConfig.enabled) {
+    if (!wasVisible) {
+      overlayWindow.setAlwaysOnTop(true, "screen-saver");
+      overlayWindow.showInactive();
+    }
+  } else {
+    overlayWindow.hide();
+  }
+  emitOverlayState(!fromRenderer);
+}
+
+function setOverlayExpanded(expanded: boolean): void {
+  setOverlayStage(expanded ? "card" : "orb");
+}
+
+function summonOverlayExpanded(): void {
+  const clip = clipboard.readText();
+  if (clip.trim() && clip.length <= MAX_CLIPBOARD_LEN && clip !== lastClipboardText) {
+    lastClipboardText = clip;
+    overlayWindow?.webContents.send("procab:clipboard:changed", clip);
+  }
+  if (!overlayWindow) {
+    overlayWindow = createOverlayWindow();
+  }
+  setOverlayExpanded(true);
+}
+
+function toggleOverlayVisibility(): boolean {
+  const nextEnabled = !overlayConfig.enabled;
+  applyOverlayConfig({ ...overlayConfig, enabled: nextEnabled });
+  return nextEnabled;
+}
+
+function applyOverlayConfig(next: OverlayConfig): void {
+  const prevWatch = overlayConfig.liveFocusWatch;
+  overlayConfig = db ? db.setOverlayConfig(next) : next;
+  if (!overlayWindow) {
+    overlayWindow = createOverlayWindow();
+  }
+  if (overlayConfig.enabled) {
+    if (!overlayWindow.isVisible()) {
+      overlayWindow.showInactive();
+    }
+  } else if (!overlayExpanded) {
+    overlayWindow.hide();
+  }
+  if (overlayConfig.liveFocusWatch !== prevWatch) {
+    if (overlayConfig.liveFocusWatch) startUiaWatcher();
+    else stopUiaWatcher();
+  }
+  emitOverlayState();
+  updateTrayMenu();
+}
+
+function stopUiaWatcher(): void {
+  if (!uiaProc) return;
+  try {
+    uiaProc.kill();
+  } catch {
+    // Ignore kill errors on already-exited helper.
+  }
+  uiaProc = null;
+  uiaStdoutBuffer = "";
+  for (const [, resolve] of uiaPendingCmds) resolve(false);
+  uiaPendingCmds.clear();
+}
+
+function startUiaWatcher(): void {
+  if (process.platform !== "win32" || !overlayConfig.liveFocusWatch) return;
+  if (uiaProc) return;
+  const scriptPath = path.join(__dirname, "uia-watcher.ps1");
+  const child = spawn(
+    "powershell.exe",
+    [
+      "-NoProfile",
+      "-NonInteractive",
+      "-ExecutionPolicy",
+      "Bypass",
+      "-WindowStyle",
+      "Hidden",
+      "-File",
+      scriptPath,
+      "-IgnorePid",
+      String(process.pid),
+      "-IntervalMs",
+      "420",
+    ],
+    { windowsHide: true, stdio: ["pipe", "pipe", "ignore"] },
+  );
+  uiaProc = child;
+
+  child.stdout?.setEncoding("utf8");
+  child.stdout?.on("data", (chunk: string) => {
+    uiaStdoutBuffer += chunk;
+    let newlineIdx: number;
+    while ((newlineIdx = uiaStdoutBuffer.indexOf("\n")) !== -1) {
+      const line = uiaStdoutBuffer.slice(0, newlineIdx).trim();
+      uiaStdoutBuffer = uiaStdoutBuffer.slice(newlineIdx + 1);
+      if (!line || !line.startsWith("{")) continue;
+      try {
+        const raw = JSON.parse(line) as {
+          type?: string;
+          id?: number;
+          ok?: boolean;
+          pid?: number;
+          hwnd?: number;
+          processName?: string;
+          fieldName?: string;
+          text?: string;
+        };
+        if (raw.type === "cmd_done" && typeof raw.id === "number") {
+          const resolve = uiaPendingCmds.get(raw.id);
+          if (resolve) {
+            uiaPendingCmds.delete(raw.id);
+            resolve(Boolean(raw.ok));
+          }
+          continue;
+        }
+        // Pause external overrides while the user is actively typing inside the expanded overlay.
+        if (overlayExpanded && overlayWindow?.isFocused()) continue;
+        if (raw.type !== "focus_text" || typeof raw.text !== "string") continue;
+        const processName = raw.processName ?? "";
+        const fieldName = raw.fieldName ?? "";
+        const surfaceLabel = formatSurfaceLabel(processName);
+        const hwnd = typeof raw.hwnd === "number" ? raw.hwnd : 0;
+        const pid = typeof raw.pid === "number" ? raw.pid : 0;
+        if (!raw.text.trim()) {
+          // Focused editable input box is empty — clear the overlay instead of keeping stale text.
+          overlayWindow?.webContents.send("procab:focus:changed", {
+            processName,
+            surfaceLabel,
+            fieldName,
+            text: "",
+            hwnd,
+          });
+          continue;
+        }
+        const isPrompt = looksLikePrompt(
+          raw.text,
+          { processName, fieldName },
+          overlayConfig.promptOnly,
+        );
+        if (!isPrompt) continue;
+        lastFocusTarget = {
+          hwnd,
+          pid,
+          processName,
+          surfaceLabel,
+          fieldName,
+          text: raw.text,
+        };
+        overlayWindow?.webContents.send("procab:focus:changed", {
+          processName,
+          surfaceLabel,
+          fieldName,
+          text: raw.text,
+          hwnd,
+        });
+      } catch {
+        // Ignore malformed partial lines.
+      }
+    }
+  });
+
+  child.on("exit", () => {
+    if (uiaProc === child) {
+      uiaProc = null;
+      uiaStdoutBuffer = "";
+    }
+  });
+}
+
+function sendKeysToWindow(hwnd: number, keys: string): Promise<boolean> {
+  if (process.platform !== "win32") return Promise.resolve(false);
+  const safeHwnd = Number.isFinite(hwnd) && hwnd > 0 ? Math.trunc(hwnd) : 0;
+
+  // Fast path (~40-60 ms): dispatch directly to the already-running PowerShell UIA helper (zero spawn/compile lag).
+  if (uiaProc && !uiaProc.killed && uiaProc.stdin && !uiaProc.stdin.destroyed) {
+    const id = ++uiaCmdSeq;
+    return new Promise<boolean>((resolve) => {
+      const timer = setTimeout(() => {
+        if (uiaPendingCmds.delete(id)) resolve(false);
+      }, 2500);
+      uiaPendingCmds.set(id, (ok) => {
+        clearTimeout(timer);
+        resolve(ok);
+      });
+      try {
+        uiaProc?.stdin?.write(`${JSON.stringify({ cmd: "keys", id, hwnd: safeHwnd, keys })}\n`);
+      } catch {
+        clearTimeout(timer);
+        uiaPendingCmds.delete(id);
+        resolve(false);
+      }
+    });
+  }
+
+  // Fallback when Live Text-Box Watch is disabled in Settings.
+  const cmd =
+    safeHwnd > 0
+      ? `Add-Type 'using System; using System.Runtime.InteropServices; public static class W { [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h); }'; [W]::SetForegroundWindow([IntPtr]${safeHwnd}) | Out-Null; Start-Sleep -Milliseconds 60; (New-Object -ComObject WScript.Shell).SendKeys('${keys}')`
+      : `(New-Object -ComObject WScript.Shell).SendKeys('${keys}')`;
+  return new Promise<boolean>((resolve) => {
+    execFile(
+      "powershell.exe",
+      ["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", cmd],
+      { windowsHide: true, timeout: 5000 },
+      (err) => resolve(!err),
+    );
+  });
+}
+
+function showStudio(prompt?: string): void {
+  if (!mainWindow) {
+    mainWindow = createMainWindow();
+  }
+  if (mainWindow.isMinimized()) mainWindow.restore();
+  mainWindow.show();
+  mainWindow.moveTop();
+  mainWindow.focus();
+  if (prompt !== undefined && prompt.trim()) {
+    if (mainWindow.webContents.isLoading()) {
+      mainWindow.webContents.once("did-finish-load", () => {
+        mainWindow?.webContents.send("procab:studio:loadPrompt", prompt);
+      });
+    } else {
+      mainWindow.webContents.send("procab:studio:loadPrompt", prompt);
+    }
+  }
+}
+
+function startClipboardWatcher(): void {
+  if (clipboardTimer) clearInterval(clipboardTimer);
+  try {
+    lastClipboardText = clipboard.readText();
+  } catch {
+    lastClipboardText = "";
+  }
+  clipboardTimer = setInterval(() => {
+    if (!overlayConfig.clipboardWatch || !overlayWindow) return;
+    let current = "";
+    try {
+      current = clipboard.readText();
+    } catch {
+      return;
+    }
+    if (current === lastClipboardText) return;
+    lastClipboardText = current;
+    if (!current.trim() || current.length > MAX_CLIPBOARD_LEN) return;
+    overlayWindow.webContents.send("procab:clipboard:changed", current);
+  }, 650);
+}
+
+function setupTray(): void {
+  const icon = loadTrayIcon();
+  tray = new Tray(icon);
+  tray.setToolTip("Procab — Always-On-Top Prompt Coach (Ctrl+Shift+Space)");
+  updateTrayMenu();
+  tray.on("click", () => {
+    if (overlayExpanded) {
+      setOverlayExpanded(false);
+    } else {
+      summonOverlayExpanded();
+    }
+  });
+}
+
+function registerIpc(store: DesktopDb): void {
+  const listOptsSchema = z
+    .object({
+      query: z.string().optional(),
+      domain: z.string().optional(),
+      limit: z.number().int().min(1).max(500).optional(),
+    })
+    .optional();
+
+  ipcMain.handle("procab:entries:list", (_evt, opts) => {
+    return store.listEntries(listOptsSchema.parse(opts));
+  });
+
+  ipcMain.handle("procab:entries:upsert", (_evt, input) => {
+    return store.upsertUserEntry(NewVocabEntryInputSchema.parse(input));
+  });
+
+  ipcMain.handle("procab:entries:remove", (_evt, id) => {
+    return store.removeEntry(z.string().min(1).parse(id));
+  });
+
+  ipcMain.handle("procab:stats", () => store.getStats());
+
+  ipcMain.handle("procab:history:list", (_evt, limit) => {
+    return store.listHistory(z.number().int().min(1).max(200).optional().parse(limit));
+  });
+
+  ipcMain.handle("procab:history:save", (_evt, item) => {
+    const parsed = z
+      .object({
+        prompt: z.string().min(1),
+        rewritten: z.string().default(""),
+        scoreOverall: z.number().min(0).max(100),
+        taskLabel: z.string().default("General"),
+      })
+      .parse(item);
+    return store.addHistory(parsed);
+  });
+
+  ipcMain.handle("procab:history:clear", () => {
+    store.clearHistory();
+  });
+
+  ipcMain.handle("procab:ai:getConfig", () => store.getAiConfig());
+
+  ipcMain.handle("procab:ai:setConfig", (_evt, config) => {
+    const saved = store.setAiConfig(AiConfigSchema.parse(config));
+    if (saved.provider === "ollama") {
+      void warmOllamaModel(saved.ollamaUrl, saved.ollamaModel);
+    }
+    return saved;
+  });
+
+  ipcMain.handle("procab:ai:ollamaStatus", async (_evt, baseUrl) => {
+    const url = z.string().url().optional().parse(baseUrl) ?? store.getAiConfig().ollamaUrl;
+    return listOllamaModels(url);
+  });
+
+  ipcMain.handle("procab:ai:rewrite", async (_evt, payload) => {
+    const parsed = z
+      .object({
+        prompt: z.string().min(1),
+        mode: z.enum(["surgical", "concise", "structured_md", "structured_xml", "spec"]),
+        report: z.any().nullable(),
+      })
+      .parse(payload);
+    activeAiAbort?.abort();
+    const controller = new AbortController();
+    activeAiAbort = controller;
+    try {
+      const config = store.getAiConfig();
+      return await rewriteWithAi(
+        parsed.prompt,
+        parsed.mode as RewriteMode,
+        config,
+        parsed.report as AnalysisReport | null,
+        controller.signal,
+      );
+    } finally {
+      if (activeAiAbort === controller) {
+        activeAiAbort = null;
+      }
+    }
+  });
+
+  ipcMain.handle("procab:ai:cancel", () => {
+    activeAiAbort?.abort();
+    activeAiAbort = null;
+  });
+
+  ipcMain.handle("procab:window:copyAndHide", (_evt, text) => {
+    const parsed = z.string().parse(text);
+    lastClipboardText = parsed;
+    clipboard.writeText(parsed);
+    mainWindow?.hide();
+  });
+
+  ipcMain.handle("procab:overlay:getConfig", () => overlayConfig);
+
+  ipcMain.handle("procab:overlay:setConfig", (_evt, cfg) => {
+    const parsed = z
+      .object({
+        enabled: z.boolean(),
+        clipboardWatch: z.boolean(),
+        liveFocusWatch: z.boolean(),
+        promptOnly: z.boolean(),
+      })
+      .parse(cfg);
+    applyOverlayConfig(parsed);
+    return overlayConfig;
+  });
+
+  ipcMain.handle("procab:overlay:toggle", () => toggleOverlayVisibility());
+
+  ipcMain.handle("procab:overlay:setExpanded", (_evt, expanded) => {
+    setOverlayExpanded(z.boolean().parse(expanded));
+  });
+
+  ipcMain.handle("procab:overlay:setStage", (_evt, stage) => {
+    setOverlayStage(z.enum(["orb", "pill", "card"]).parse(stage), true);
+  });
+
+  ipcMain.on("procab:overlay:setClickThrough", (_evt, ignore: unknown) => {
+    if (!overlayWindow || overlayWindow.isDestroyed()) return;
+    if (overlayStage === "card") {
+      overlayWindow.setIgnoreMouseEvents(false);
+      return;
+    }
+    const shouldIgnore = Boolean(ignore);
+    overlayWindow.setIgnoreMouseEvents(shouldIgnore, shouldIgnore ? { forward: true } : undefined);
+  });
+
+  ipcMain.handle("procab:overlay:openStudio", (_evt, prompt) => {
+    showStudio(z.string().optional().parse(prompt));
+    setOverlayStage("orb");
+  });
+
+  ipcMain.handle("procab:clipboard:read", () => {
+    try {
+      return clipboard.readText();
+    } catch {
+      return "";
+    }
+  });
+
+  ipcMain.handle("procab:overlay:copyAndHide", (_evt, text) => {
+    const parsed = z.string().parse(text);
+    lastClipboardText = parsed;
+    clipboard.writeText(parsed);
+    setOverlayExpanded(false);
+  });
+
+  // Explicitly user-triggered paste back into the previously focused window (Antigravity / Claude / ChatGPT).
+  ipcMain.handle("procab:overlay:pasteBack", (_evt, text) => {
+    const parsed = z.string().parse(text);
+    lastClipboardText = parsed;
+    clipboard.writeText(parsed);
+    setOverlayExpanded(false);
+    const hwnd = lastFocusTarget?.hwnd ?? 0;
+    return new Promise<boolean>((resolve) => {
+      setTimeout(() => {
+        void sendKeysToWindow(hwnd, "^v").then(resolve);
+      }, 45);
+    });
+  });
+
+  // Explicitly user-triggered full text-box replacement (^a^v) preserving the user's prior clipboard.
+  ipcMain.handle("procab:overlay:replaceInBox", (_evt, text) => {
+    const parsed = z.string().parse(text);
+    const prevClip = (() => {
+      try {
+        return clipboard.readText();
+      } catch {
+        return "";
+      }
+    })();
+    lastClipboardText = parsed;
+    clipboard.writeText(parsed);
+    setOverlayExpanded(false);
+    const hwnd = lastFocusTarget?.hwnd ?? 0;
+    return new Promise<boolean>((resolve) => {
+      setTimeout(() => {
+        void sendKeysToWindow(hwnd, "^a^v").then((ok) => {
+          setTimeout(() => {
+            lastClipboardText = prevClip;
+            clipboard.writeText(prevClip);
+          }, 180);
+          resolve(ok);
+        });
+      }, 45);
+    });
+  });
+}
+
+const gotLock = app.requestSingleInstanceLock();
+if (!gotLock) {
+  app.quit();
+} else {
+  app.on("second-instance", () => showStudio());
+
+  void app.whenReady().then(async () => {
+    if (process.platform === "win32") {
+      app.setAppUserModelId("com.procab.studio");
+    }
+    const dbPath = path.join(app.getPath("userData"), "procab.db");
+    db = await DesktopDb.open(dbPath);
+    overlayConfig = db.getOverlayConfig();
+    registerIpc(db);
+    mainWindow = createMainWindow();
+    overlayWindow = createOverlayWindow();
+    setupTray();
+    startClipboardWatcher();
+    startUiaWatcher();
+
+    // Auto-select fast local model (e.g. 1.5b over 7b on CPU) and preload into RAM so first AI click doesn't time out.
+    void (async () => {
+      if (!db) return;
+      const cfg = db.getAiConfig();
+      if (cfg.provider !== "ollama") return;
+      const status = await listOllamaModels(cfg.ollamaUrl);
+      if (!status.online || status.models.length === 0) return;
+      const preferred = chooseOllamaModel(cfg.ollamaModel, status.models);
+      const activeModel = preferred ?? cfg.ollamaModel;
+      if (preferred && preferred !== cfg.ollamaModel) {
+        db.setAiConfig({ ...cfg, ollamaModel: preferred });
+      }
+      await warmOllamaModel(cfg.ollamaUrl, activeModel);
+    })();
+
+    globalShortcut.register("CommandOrControl+Shift+Space", () => {
+      if (overlayWindow && overlayExpanded && overlayWindow.isFocused()) {
+        setOverlayExpanded(false);
+      } else {
+        summonOverlayExpanded();
+      }
+    });
+  });
+
+  app.on("will-quit", () => {
+    stopUiaWatcher();
+    if (clipboardTimer) clearInterval(clipboardTimer);
+    globalShortcut.unregisterAll();
+    db?.close();
+    db = null;
+  });
+
+  app.on("window-all-closed", () => {
+    if (process.platform !== "darwin" && isQuitting) {
+      app.quit();
+    }
+  });
+}
