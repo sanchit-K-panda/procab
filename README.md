@@ -16,6 +16,10 @@
 
 Most "prompt optimizers" call another LLM to turn a 2-line ask into a 40-line wall of boilerplate. **Procab** does the opposite: it runs a **deterministic `< 5 ms` engineering vocabulary, spelling, and prompt-craft brain** locally on your machine — floating over **Antigravity, Claude, ChatGPT, VS Code, Cursor, and Chrome** like Wispr Flow.
 
+<p align="center">
+  <img src="docs/assets/demo.webp" alt="Procab 21-second product walkthrough — live 39-word to 19-word AUTO-FIX rewrite, 1-click floating overlay, and 3-tier local brain" width="100%" />
+</p>
+
 ---
 
 ## Why Procab? (3-Second Before → After)
