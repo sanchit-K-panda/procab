@@ -52,4 +52,11 @@ export {
   looksLikeScreenDump,
 } from "./promptFilter";
 export type { FocusMeta } from "./promptFilter";
+export {
+  makeTemplateId,
+  NewPromptTemplateInputSchema,
+  PromptTemplateSchema,
+  SEED_TEMPLATES,
+} from "./templates";
+export type { NewPromptTemplateInput, PromptTemplate } from "./templates";
 export { SEED_VOCAB } from "./vocab";

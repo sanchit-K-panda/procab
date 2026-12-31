@@ -1,31 +1,56 @@
 import fs from "node:fs";
+import { createRequire } from "node:module";
 import path from "node:path";
 import initSqlJs, { type Database, type SqlValue } from "sql.js";
 import {
   AiConfigSchema,
+  makeTemplateId,
+  PromptTemplateSchema,
+  SEED_TEMPLATES,
   SEED_VOCAB,
   slugify,
   VocabEntrySchema,
   type AiConfig,
   type DomainCount,
   type HistoryItem,
+  type NewPromptTemplateInput,
   type NewVocabEntryInput,
+  type PromptTemplate,
   type StoreStats,
   type VocabEntry,
 } from "@procab/engine";
+import { isEncryptedSecret, PASSTHROUGH_CIPHER, type SecretCipher } from "./secrets";
 
 export interface OverlayConfig {
   enabled: boolean;
   clipboardWatch: boolean;
   liveFocusWatch: boolean;
   promptOnly: boolean;
+  launchAtLogin: boolean;
+  hotkey: string;
+  ignoredApps: string[];
 }
+
+export interface OverlayPosition {
+  x: number;
+  y: number;
+}
+
+export interface OpenDbOptions {
+  readonly secretCipher?: SecretCipher;
+  readonly onRecovered?: (backupPath: string, reason: string) => void;
+}
+
+export const DEFAULT_HOTKEY = "CommandOrControl+Shift+Space";
 
 const DEFAULT_OVERLAY_CONFIG: OverlayConfig = {
   enabled: true,
   clipboardWatch: true,
   liveFocusWatch: true,
   promptOnly: true,
+  launchAtLogin: false,
+  hotkey: DEFAULT_HOTKEY,
+  ignoredApps: [],
 };
 
 const SCHEMA_SQL = `
@@ -57,6 +82,16 @@ CREATE TABLE IF NOT EXISTS settings (
   key TEXT PRIMARY KEY,
   value TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS templates (
+  id TEXT PRIMARY KEY,
+  title TEXT NOT NULL,
+  category TEXT NOT NULL,
+  description TEXT NOT NULL DEFAULT '',
+  body TEXT NOT NULL,
+  source TEXT NOT NULL DEFAULT 'user',
+  updated_at TEXT NOT NULL
+);
 `;
 
 function nowIso(): string {
@@ -80,27 +115,87 @@ function rowToEntry(row: SqlValue[]): VocabEntry {
 }
 
 const SEED_STAMP_KEY = "seed_stamp";
+const TEMPLATE_STAMP_KEY = "template_stamp";
+const OVERLAY_POSITION_KEY = "overlay_position";
+const CUSTOM_SPELL_WORDS_KEY = "custom_spell_words";
 
 export class DesktopDb {
   private readonly filePath: string;
   private readonly db: Database;
+  private readonly secretCipher: SecretCipher;
+  readonly recoveredFromCorrupt: boolean;
 
-  private constructor(filePath: string, db: Database) {
+  private constructor(
+    filePath: string,
+    db: Database,
+    secretCipher: SecretCipher,
+    recoveredFromCorrupt: boolean,
+  ) {
     this.filePath = filePath;
     this.db = db;
+    this.secretCipher = secretCipher;
+    this.recoveredFromCorrupt = recoveredFromCorrupt;
   }
 
-  static async open(filePath: string): Promise<DesktopDb> {
+  static async open(filePath: string, opts?: OpenDbOptions): Promise<DesktopDb> {
     const dir = path.dirname(filePath);
     fs.mkdirSync(dir, { recursive: true });
-    const SQL = await initSqlJs();
-    const existing = fs.existsSync(filePath) ? fs.readFileSync(filePath) : undefined;
-    const db = existing ? new SQL.Database(existing) : new SQL.Database();
-    db.run(SCHEMA_SQL);
-    const instance = new DesktopDb(filePath, db);
+    const SQL = await initSqlJs({
+      locateFile(file: string) {
+        try {
+          const req = typeof require === "function" ? require : createRequire(import.meta.url);
+          const resolved = path.join(path.dirname(req.resolve("sql.js/dist/sql-wasm.js")), file);
+          const unpacked = resolved.includes("app.asar")
+            ? resolved.replace("app.asar", "app.asar.unpacked")
+            : resolved;
+          return fs.existsSync(unpacked) ? unpacked : resolved;
+        } catch {
+          return file;
+        }
+      },
+    });
+    const secretCipher = opts?.secretCipher ?? PASSTHROUGH_CIPHER;
+
+    let db: Database;
+    let recovered = false;
+    const hasExisting = fs.existsSync(filePath);
+
+    if (hasExisting) {
+      try {
+        const existing = fs.readFileSync(filePath);
+        db = new SQL.Database(existing);
+        const check = db.exec("PRAGMA quick_check");
+        const status = String(check[0]?.values[0]?.[0] ?? "").toLowerCase();
+        if (status && status !== "ok") {
+          throw new Error(`SQLite quick_check failed: ${status}`);
+        }
+        db.run(SCHEMA_SQL);
+      } catch (err) {
+        recovered = true;
+        const backupPath = `${filePath}.corrupt-${Date.now()}.bak`;
+        try {
+          fs.copyFileSync(filePath, backupPath);
+        } catch {
+          // Ignore backup failure on unreadable disk state.
+        }
+        const reason = err instanceof Error ? err.message : String(err);
+        opts?.onRecovered?.(backupPath, reason);
+        db = new SQL.Database();
+        db.run(SCHEMA_SQL);
+      }
+    } else {
+      db = new SQL.Database();
+      db.run(SCHEMA_SQL);
+    }
+
+    const instance = new DesktopDb(filePath, db, secretCipher, recovered);
     const expectedStamp = `v2.3:${SEED_VOCAB.length}`;
-    if (!existing || instance.getRawSetting(SEED_STAMP_KEY) !== expectedStamp) {
+    if (!hasExisting || recovered || instance.getRawSetting(SEED_STAMP_KEY) !== expectedStamp) {
       instance.syncSeed(SEED_VOCAB, expectedStamp);
+    }
+    const expectedTplStamp = `tpl-v1:${SEED_TEMPLATES.length}`;
+    if (!hasExisting || recovered || instance.getRawSetting(TEMPLATE_STAMP_KEY) !== expectedTplStamp) {
+      instance.syncTemplates(SEED_TEMPLATES, expectedTplStamp);
     }
     return instance;
   }
@@ -111,11 +206,28 @@ export class DesktopDb {
     return typeof val === "string" ? val : null;
   }
 
+  private setRawSetting(key: string, value: string): void {
+    this.db.run(
+      "INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+      [key, value],
+    );
+  }
+
   private persist(): void {
     const bytes = this.db.export();
     const tmpPath = `${this.filePath}.tmp`;
     fs.writeFileSync(tmpPath, Buffer.from(bytes));
-    fs.renameSync(tmpPath, this.filePath);
+    try {
+      fs.renameSync(tmpPath, this.filePath);
+    } catch {
+      // Windows antivirus / Defender can transiently lock renameSync; copy + unlink safely.
+      fs.copyFileSync(tmpPath, this.filePath);
+      try {
+        fs.unlinkSync(tmpPath);
+      } catch {
+        // Ignore cleanup failure on temp file.
+      }
+    }
   }
 
   syncSeed(seed: readonly VocabEntry[], stamp = `v2.3:${seed.length}`): void {
@@ -155,10 +267,7 @@ export class DesktopDb {
           ts,
         ]);
       }
-      this.db.run(
-        "INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-        [SEED_STAMP_KEY, stamp],
-      );
+      this.setRawSetting(SEED_STAMP_KEY, stamp);
       this.db.run("COMMIT");
     } catch (err) {
       this.db.run("ROLLBACK");
@@ -302,11 +411,21 @@ export class DesktopDb {
   }
 
   getAiConfig(): AiConfig {
-    const res = this.db.exec("SELECT value FROM settings WHERE key = 'ai_config'");
-    const raw = res[0]?.values[0]?.[0];
-    if (typeof raw !== "string") return AiConfigSchema.parse({});
+    const raw = this.getRawSetting("ai_config");
+    if (!raw) return AiConfigSchema.parse({});
     try {
-      return AiConfigSchema.parse(JSON.parse(raw));
+      const parsed = AiConfigSchema.parse(JSON.parse(raw));
+      const storedKey = parsed.apiKey;
+      const decryptedKey = this.secretCipher.decrypt(storedKey);
+      // Seamlessly upgrade legacy plaintext API keys to OS-encrypted format when encryption is available.
+      if (storedKey && !isEncryptedSecret(storedKey)) {
+        const encrypted = this.secretCipher.encrypt(storedKey);
+        if (encrypted !== storedKey) {
+          this.setRawSetting("ai_config", JSON.stringify({ ...parsed, apiKey: encrypted }));
+          this.persist();
+        }
+      }
+      return { ...parsed, apiKey: decryptedKey };
     } catch {
       return AiConfigSchema.parse({});
     }
@@ -314,20 +433,27 @@ export class DesktopDb {
 
   setAiConfig(config: AiConfig): AiConfig {
     const valid = AiConfigSchema.parse(config);
-    this.db.run(
-      "INSERT INTO settings (key, value) VALUES ('ai_config', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-      [JSON.stringify(valid)],
-    );
+    const stored: AiConfig = {
+      ...valid,
+      apiKey: this.secretCipher.encrypt(valid.apiKey),
+    };
+    this.setRawSetting("ai_config", JSON.stringify(stored));
     this.persist();
     return valid;
   }
 
   getOverlayConfig(): OverlayConfig {
-    const res = this.db.exec("SELECT value FROM settings WHERE key = 'overlay_config'");
-    const raw = res[0]?.values[0]?.[0];
-    if (typeof raw !== "string") return { ...DEFAULT_OVERLAY_CONFIG };
+    const raw = this.getRawSetting("overlay_config");
+    if (!raw) return { ...DEFAULT_OVERLAY_CONFIG, ignoredApps: [] };
     try {
       const parsed = JSON.parse(raw) as Partial<OverlayConfig>;
+      const ignoredApps = Array.isArray(parsed.ignoredApps)
+        ? [...new Set(parsed.ignoredApps.map((a) => String(a).trim().toLowerCase()).filter(Boolean))].slice(0, 60)
+        : [];
+      const hotkey =
+        typeof parsed.hotkey === "string" && parsed.hotkey.trim().length > 0
+          ? parsed.hotkey.trim()
+          : DEFAULT_OVERLAY_CONFIG.hotkey;
       return {
         enabled: typeof parsed.enabled === "boolean" ? parsed.enabled : DEFAULT_OVERLAY_CONFIG.enabled,
         clipboardWatch:
@@ -340,9 +466,13 @@ export class DesktopDb {
             : DEFAULT_OVERLAY_CONFIG.liveFocusWatch,
         promptOnly:
           typeof parsed.promptOnly === "boolean" ? parsed.promptOnly : DEFAULT_OVERLAY_CONFIG.promptOnly,
+        launchAtLogin:
+          typeof parsed.launchAtLogin === "boolean" ? parsed.launchAtLogin : DEFAULT_OVERLAY_CONFIG.launchAtLogin,
+        hotkey,
+        ignoredApps,
       };
     } catch {
-      return { ...DEFAULT_OVERLAY_CONFIG };
+      return { ...DEFAULT_OVERLAY_CONFIG, ignoredApps: [] };
     }
   }
 
@@ -352,13 +482,150 @@ export class DesktopDb {
       clipboardWatch: Boolean(config.clipboardWatch),
       liveFocusWatch: Boolean(config.liveFocusWatch),
       promptOnly: Boolean(config.promptOnly),
+      launchAtLogin: Boolean(config.launchAtLogin),
+      hotkey: config.hotkey?.trim() || DEFAULT_OVERLAY_CONFIG.hotkey,
+      ignoredApps: [
+        ...new Set((config.ignoredApps ?? []).map((a) => String(a).trim().toLowerCase()).filter(Boolean)),
+      ].slice(0, 60),
     };
-    this.db.run(
-      "INSERT INTO settings (key, value) VALUES ('overlay_config', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-      [JSON.stringify(valid)],
-    );
+    this.setRawSetting("overlay_config", JSON.stringify(valid));
     this.persist();
     return valid;
+  }
+
+  getCustomSpellWords(): string[] {
+    const raw = this.getRawSetting(CUSTOM_SPELL_WORDS_KEY);
+    if (!raw) return [];
+    try {
+      const parsed = JSON.parse(raw) as unknown;
+      if (!Array.isArray(parsed)) return [];
+      return [...new Set(parsed.map((w) => String(w).trim().toLowerCase()).filter(Boolean))].sort();
+    } catch {
+      return [];
+    }
+  }
+
+  addCustomSpellWord(word: string): string[] {
+    const clean = word.trim().toLowerCase();
+    const current = this.getCustomSpellWords();
+    if (!clean || clean.length > 64) return current;
+    const next = [...new Set([...current, clean])].sort();
+    this.setRawSetting(CUSTOM_SPELL_WORDS_KEY, JSON.stringify(next));
+    this.persist();
+    return next;
+  }
+
+  removeCustomSpellWord(word: string): string[] {
+    const clean = word.trim().toLowerCase();
+    const next = this.getCustomSpellWords().filter((w) => w !== clean);
+    this.setRawSetting(CUSTOM_SPELL_WORDS_KEY, JSON.stringify(next));
+    this.persist();
+    return next;
+  }
+
+  syncTemplates(templates: readonly PromptTemplate[], stamp = `tpl-v1:${templates.length}`): void {
+    const ts = nowIso();
+    const stmt = this.db.prepare(`
+      INSERT INTO templates (id, title, category, description, body, source, updated_at)
+      VALUES (?, ?, ?, ?, ?, 'seed', ?)
+      ON CONFLICT(id) DO UPDATE SET
+        title = excluded.title,
+        category = excluded.category,
+        description = excluded.description,
+        body = excluded.body,
+        updated_at = excluded.updated_at
+      WHERE templates.source = 'seed'
+    `);
+    try {
+      this.db.run("BEGIN");
+      for (const t of templates) {
+        stmt.run([t.id, t.title, t.category, t.description, t.body, ts]);
+      }
+      this.setRawSetting(TEMPLATE_STAMP_KEY, stamp);
+      this.db.run("COMMIT");
+    } catch (err) {
+      this.db.run("ROLLBACK");
+      throw err;
+    } finally {
+      stmt.free();
+    }
+    this.persist();
+  }
+
+  listTemplates(): PromptTemplate[] {
+    const res = this.db.exec(`
+      SELECT id, title, category, description, body, source
+      FROM templates
+      ORDER BY source DESC, category ASC, title ASC
+    `);
+    const rows = res[0]?.values ?? [];
+    return rows.map((row) =>
+      PromptTemplateSchema.parse({
+        id: String(row[0]),
+        title: String(row[1]),
+        category: String(row[2]),
+        description: String(row[3] ?? ""),
+        body: String(row[4]),
+        source: row[5] === "user" ? "user" : "seed",
+      }),
+    );
+  }
+
+  upsertTemplate(input: NewPromptTemplateInput): PromptTemplate {
+    const id = makeTemplateId(input);
+    const tpl = PromptTemplateSchema.parse({ ...input, id, source: "user" });
+    this.db.run(
+      `
+      INSERT INTO templates (id, title, category, description, body, source, updated_at)
+      VALUES (?, ?, ?, ?, ?, 'user', ?)
+      ON CONFLICT(id) DO UPDATE SET
+        title = excluded.title,
+        category = excluded.category,
+        description = excluded.description,
+        body = excluded.body,
+        source = 'user',
+        updated_at = excluded.updated_at
+      `,
+      [tpl.id, tpl.title, tpl.category, tpl.description, tpl.body, nowIso()],
+    );
+    this.persist();
+    return tpl;
+  }
+
+  removeTemplate(id: string): boolean {
+    const cleanId = id.trim().toLowerCase();
+    const res = this.db.exec("SELECT 1 FROM templates WHERE id = ? AND source = 'user'", [cleanId]);
+    if ((res[0]?.values.length ?? 0) === 0) return false;
+    this.db.run("DELETE FROM templates WHERE id = ? AND source = 'user'", [cleanId]);
+    this.persist();
+    return true;
+  }
+
+  getOverlayPosition(): OverlayPosition | null {
+    const raw = this.getRawSetting(OVERLAY_POSITION_KEY);
+    if (!raw) return null;
+    try {
+      const parsed = JSON.parse(raw) as Partial<OverlayPosition>;
+      if (typeof parsed.x === "number" && Number.isFinite(parsed.x) && typeof parsed.y === "number" && Number.isFinite(parsed.y)) {
+        return { x: Math.round(parsed.x), y: Math.round(parsed.y) };
+      }
+      return null;
+    } catch {
+      return null;
+    }
+  }
+
+  setOverlayPosition(pos: OverlayPosition | null): void {
+    if (!pos) {
+      this.db.run("DELETE FROM settings WHERE key = ?", [OVERLAY_POSITION_KEY]);
+      this.persist();
+      return;
+    }
+    this.setRawSetting(
+      OVERLAY_POSITION_KEY,
+      JSON.stringify({ x: Math.round(pos.x), y: Math.round(pos.y) }),
+    );
+    this.persist();
   }
 
   getStats(): StoreStats {

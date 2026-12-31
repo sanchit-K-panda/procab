@@ -8,7 +8,11 @@ export default defineConfig({
     },
   },
   test: {
-    include: ["packages/engine/tests/**/*.test.ts", "apps/desktop/src/**/*.test.ts"],
+    include: [
+      "packages/engine/tests/**/*.test.ts",
+      "apps/desktop/src/**/*.test.ts",
+      "apps/desktop/electron/**/*.test.ts",
+    ],
     environment: "node",
     clearMocks: true,
     restoreMocks: true,

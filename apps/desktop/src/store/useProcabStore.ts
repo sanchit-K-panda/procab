@@ -4,6 +4,8 @@ import {
   analyzePrompt,
   chooseOllamaModel,
   collectVocabWords,
+  NewVocabEntryInputSchema,
+  SEED_TEMPLATES,
   SEED_VOCAB,
   VocabIndex,
   type AiConfig,
@@ -11,14 +13,16 @@ import {
   type AnalysisReport,
   type DiagnosticCategory,
   type HistoryItem,
+  type NewPromptTemplateInput,
   type NewVocabEntryInput,
   type PromptDiagnostic,
+  type PromptTemplate,
   type RewriteMode,
   type StoreStats,
   type VocabEntry,
 } from "@procab/engine";
-import { procabBackend, type OverlayConfig } from "@/lib/storage";
-import { getSpellChecker, loadSpellChecker, subscribeSpell } from "@/lib/spell";
+import { DEFAULT_OVERLAY_HOTKEY, procabBackend, type OverlayConfig, type WatcherHealth } from "@/lib/storage";
+import { addCustomSpellWords, getSpellChecker, loadSpellChecker, subscribeSpell } from "@/lib/spell";
 
 export type ActiveTab = "editor" | "dictionary" | "history" | "playbook";
 export type FilterCategory = "all" | "remove" | "change" | "good" | DiagnosticCategory;
@@ -61,6 +65,8 @@ interface ProcabState {
   index: VocabIndex;
   stats: StoreStats | null;
   history: HistoryItem[];
+  templates: PromptTemplate[];
+  customSpellWords: string[];
   // Editor
   prompt: string;
   undoStack: string[];
@@ -77,6 +83,8 @@ interface ProcabState {
   settingsOpen: boolean;
   toast: string | null;
   overlayConfig: OverlayConfig;
+  hotkeyRegistered: boolean;
+  watcherHealth: WatcherHealth;
   // AI (Tier 2/3)
   aiConfig: AiConfig;
   ollamaOnline: boolean;
@@ -101,6 +109,8 @@ interface ProcabState {
   notify: (msg: string) => void;
   saveOverlayConfig: (cfg: OverlayConfig) => Promise<void>;
   toggleOverlay: () => Promise<void>;
+  restartWatcher: () => Promise<void>;
+  resetOverlayPosition: () => Promise<void>;
   setAiMode: (mode: RewriteMode) => void;
   setDiffOpen: (open: boolean) => void;
   runAiRewrite: (mode?: RewriteMode) => Promise<void>;
@@ -109,6 +119,12 @@ interface ProcabState {
   saveAiConfig: (cfg: AiConfig) => Promise<void>;
   addUserEntry: (input: NewVocabEntryInput) => Promise<VocabEntry>;
   deleteUserEntry: (id: string) => Promise<void>;
+  addSpellWord: (word: string) => Promise<void>;
+  removeSpellWord: (word: string) => Promise<void>;
+  saveTemplate: (input: NewPromptTemplateInput) => Promise<PromptTemplate>;
+  deleteTemplate: (id: string) => Promise<void>;
+  exportVocabularyJson: () => string;
+  importVocabularyJson: (rawJson: string) => Promise<{ entriesImported: number; wordsImported: number }>;
   saveSnapshot: (rewritten?: string) => Promise<void>;
   clearHistory: () => Promise<void>;
 }
@@ -145,6 +161,8 @@ export const useProcabStore = create<ProcabState>((set, get) => ({
   index: initialIndex,
   stats: null,
   history: [],
+  templates: [...SEED_TEMPLATES],
+  customSpellWords: [],
 
   prompt: initialDraft,
   undoStack: [],
@@ -167,7 +185,17 @@ export const useProcabStore = create<ProcabState>((set, get) => ({
   paletteOpen: false,
   settingsOpen: false,
   toast: null,
-  overlayConfig: { enabled: true, clipboardWatch: true, liveFocusWatch: true, promptOnly: true },
+  overlayConfig: {
+    enabled: true,
+    clipboardWatch: true,
+    liveFocusWatch: true,
+    promptOnly: true,
+    launchAtLogin: false,
+    hotkey: DEFAULT_OVERLAY_HOTKEY,
+    ignoredApps: [],
+  },
+  hotkeyRegistered: true,
+  watcherHealth: { status: "idle", restartCount: 0, lastError: null, lastReadyAt: null },
 
   aiConfig: AiConfigSchema.parse({}),
   ollamaOnline: false,
@@ -179,29 +207,37 @@ export const useProcabStore = create<ProcabState>((set, get) => ({
   diffOpen: false,
 
   async boot() {
-    const [entries, stats, history, aiConfig, overlayConfig] = await Promise.all([
-      procabBackend.listEntries(),
-      procabBackend.getStats(),
-      procabBackend.listHistory(),
-      procabBackend.getAiConfig(),
-      procabBackend.getOverlayConfig(),
-    ]);
+    const [entries, stats, history, templates, customSpellWords, aiConfig, overlayConfig, watcherHealth] =
+      await Promise.all([
+        procabBackend.listEntries(),
+        procabBackend.getStats(),
+        procabBackend.listHistory(),
+        procabBackend.listTemplates(),
+        procabBackend.listSpellWords(),
+        procabBackend.getAiConfig(),
+        procabBackend.getOverlayConfig(),
+        procabBackend.getWatcherHealth(),
+      ]);
     const index = new VocabIndex(entries);
+    addCustomSpellWords(customSpellWords);
     const { prompt, fuzzy, showStrengths, includeCode } = get();
     set({
       entries,
       index,
       stats,
       history,
+      templates,
+      customSpellWords,
       aiConfig,
       overlayConfig,
+      watcherHealth,
       report: runAnalysis(prompt, index, { fuzzy, showStrengths, includeCode, includeTrailing: true }),
     });
     if (!spellUnsubscribed) {
       spellUnsubscribed = true;
       subscribeSpell(() => get().reanalyze());
     }
-    void loadSpellChecker(entries).catch(() => undefined);
+    void loadSpellChecker(entries, customSpellWords).catch(() => undefined);
     void get().refreshOllama(aiConfig.ollamaUrl);
   },
 
@@ -293,6 +329,17 @@ export const useProcabStore = create<ProcabState>((set, get) => ({
     }
   },
 
+  async restartWatcher() {
+    const health = await procabBackend.restartWatcher();
+    set({ watcherHealth: health });
+    get().notify("Restarted live text-box watcher");
+  },
+
+  async resetOverlayPosition() {
+    await procabBackend.resetOverlayPosition();
+    get().notify("Reset floating orb to bottom-center");
+  },
+
   notify(msg) {
     if (toastTimer) clearTimeout(toastTimer);
     set({ toast: msg });
@@ -370,6 +417,91 @@ export const useProcabStore = create<ProcabState>((set, get) => ({
     set({ entries, index, stats });
     get().reanalyze();
     get().notify("Deleted custom term");
+  },
+
+  async addSpellWord(word) {
+    const clean = word.trim();
+    if (!clean) return;
+    addCustomSpellWords([clean]);
+    const customSpellWords = await procabBackend.addSpellWord(clean);
+    set({ customSpellWords });
+    get().reanalyze();
+    get().notify(`Added "${clean}" to personal dictionary`);
+  },
+
+  async removeSpellWord(word) {
+    const customSpellWords = await procabBackend.removeSpellWord(word);
+    set({ customSpellWords });
+    get().notify(`Removed "${word}" from personal dictionary`);
+  },
+
+  async saveTemplate(input) {
+    const saved = await procabBackend.upsertTemplate(input);
+    const templates = await procabBackend.listTemplates();
+    set({ templates });
+    get().notify(`Saved template "${saved.title}"`);
+    return saved;
+  },
+
+  async deleteTemplate(id) {
+    await procabBackend.removeTemplate(id);
+    const templates = await procabBackend.listTemplates();
+    set({ templates });
+    get().notify("Deleted custom template");
+  },
+
+  exportVocabularyJson() {
+    const { entries, customSpellWords, templates } = get();
+    const userEntries = entries.filter((e) => e.source === "user");
+    const userTemplates = templates.filter((t) => t.source === "user");
+    return JSON.stringify(
+      {
+        schema: "procab-pack-v1",
+        exportedAt: new Date().toISOString(),
+        entries: userEntries.map(({ source: _source, ...rest }) => rest),
+        spellWords: customSpellWords,
+        templates: userTemplates.map(({ source: _source, ...rest }) => rest),
+      },
+      null,
+      2,
+    );
+  },
+
+  async importVocabularyJson(rawJson) {
+    const parsed = JSON.parse(rawJson) as unknown;
+    const rawEntries = Array.isArray(parsed)
+      ? parsed
+      : parsed && typeof parsed === "object" && "entries" in parsed && Array.isArray((parsed as { entries: unknown }).entries)
+        ? (parsed as { entries: unknown[] }).entries
+        : [];
+    const rawWords =
+      parsed && typeof parsed === "object" && "spellWords" in parsed && Array.isArray((parsed as { spellWords: unknown }).spellWords)
+        ? (parsed as { spellWords: unknown[] }).spellWords
+        : [];
+
+    let entriesImported = 0;
+    for (const item of rawEntries) {
+      const check = NewVocabEntryInputSchema.safeParse(item);
+      if (check.success) {
+        await procabBackend.upsertEntry(check.data);
+        entriesImported += 1;
+      }
+    }
+    let wordsImported = 0;
+    let customSpellWords = get().customSpellWords;
+    for (const w of rawWords) {
+      if (typeof w === "string" && w.trim()) {
+        customSpellWords = await procabBackend.addSpellWord(w.trim());
+        wordsImported += 1;
+      }
+    }
+    addCustomSpellWords(customSpellWords);
+    const [entries, stats] = await Promise.all([procabBackend.listEntries(), procabBackend.getStats()]);
+    const index = new VocabIndex(entries);
+    set({ entries, index, stats, customSpellWords });
+    get().reanalyze();
+    get().notify(`Imported ${entriesImported} terms & ${wordsImported} dictionary words`);
+    return { entriesImported, wordsImported };
   },
 
   async saveSnapshot(rewritten) {

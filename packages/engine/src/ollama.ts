@@ -272,11 +272,17 @@ function parseOllamaLine(line: string): string {
   return obj.message?.content ?? obj.response ?? "";
 }
 
-async function readOllamaContent(resp: Response, dog: Watchdog): Promise<string> {
+async function readOllamaContent(
+  resp: Response,
+  dog: Watchdog,
+  onChunk?: (accumulated: string) => void,
+): Promise<string> {
   const reader = resp.body?.getReader();
   if (!reader) {
     const data = (await resp.json()) as { message?: { content?: string } };
-    return data.message?.content ?? "";
+    const text = data.message?.content ?? "";
+    if (text && onChunk) onChunk(cleanRewriteText(text));
+    return text;
   }
   const decoder = new TextDecoder();
   let buffer = "";
@@ -290,12 +296,24 @@ async function readOllamaContent(resp: Response, dog: Watchdog): Promise<string>
     while (nl !== -1) {
       const line = buffer.slice(0, nl).trim();
       buffer = buffer.slice(nl + 1);
-      if (line) out += parseOllamaLine(line);
+      if (line) {
+        const piece = parseOllamaLine(line);
+        if (piece) {
+          out += piece;
+          onChunk?.(cleanRewriteText(out));
+        }
+      }
       nl = buffer.indexOf("\n");
     }
   }
   const tail = buffer.trim();
-  if (tail) out += parseOllamaLine(tail);
+  if (tail) {
+    const piece = parseOllamaLine(tail);
+    if (piece) {
+      out += piece;
+      onChunk?.(cleanRewriteText(out));
+    }
+  }
   return out;
 }
 
@@ -317,6 +335,7 @@ export async function rewriteWithAi(
   config: AiConfig,
   report: AnalysisReport | null = null,
   externalSignal?: AbortSignal,
+  onToken?: (partialText: string) => void,
 ): Promise<AiRewriteResult> {
   if (!prompt.trim()) {
     throw new AiClientError("Prompt is empty.", "invalid_output");
@@ -363,7 +382,7 @@ export async function rewriteWithAi(
           "http_error",
         );
       }
-      const content = await readOllamaContent(resp, dog);
+      const content = await readOllamaContent(resp, dog, onToken);
       return {
         ...interpretModelOutput(content),
         model: config.ollamaModel,

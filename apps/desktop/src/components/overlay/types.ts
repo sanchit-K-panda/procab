@@ -1,4 +1,10 @@
-import type { AnalysisReport, PromptDiagnostic, SuggestionOption } from "@procab/engine";
+import type {
+  AnalysisReport,
+  PromptDiagnostic,
+  PromptTemplate,
+  RewriteMode,
+  SuggestionOption,
+} from "@procab/engine";
 import type { OverlayConfig, OverlayStage } from "@/lib/storage";
 
 export const SMOOTH_EASE = [0.22, 1, 0.36, 1] as const;
@@ -14,6 +20,14 @@ export const DOCK_SIZE: Readonly<Record<"orb" | "pill", { w: number; h: number; 
 };
 
 export const CARD_SIZE = { w: 606, h: 518, r: 26 } as const;
+
+export const OVERLAY_AI_MODES: readonly { id: RewriteMode; label: string }[] = [
+  { id: "surgical", label: "Surgical" },
+  { id: "concise", label: "Concise" },
+  { id: "structured_md", label: "Markdown" },
+  { id: "structured_xml", label: "XML" },
+  { id: "spec", label: "Spec" },
+];
 
 export interface OverlayMetrics {
   readonly hasText: boolean;
@@ -35,6 +49,7 @@ export interface OverlayController {
   readonly hasLiveTarget: boolean;
   readonly prompt: string;
   readonly report: AnalysisReport;
+  readonly templates: readonly PromptTemplate[];
   readonly visibleDiags: readonly PromptDiagnostic[];
   readonly topFixes: readonly PromptDiagnostic[];
   readonly metrics: OverlayMetrics;
@@ -45,10 +60,13 @@ export interface OverlayController {
   readonly typingActive: boolean;
   readonly cardMounted: boolean;
   readonly cardVisible: boolean;
+  readonly aiMode: RewriteMode;
   readonly aiBusy: boolean;
+  readonly aiStreaming: boolean;
   readonly aiElapsed: number;
   readonly aiNote: string | null;
   readonly aiPreview: string | null;
+  readonly setAiMode: (mode: RewriteMode) => void;
   readonly setActiveDiagId: (id: string | null) => void;
   readonly transitionToStage: (next: OverlayStage) => void;
   readonly handleSurfaceEnter: () => void;
@@ -57,6 +75,9 @@ export interface OverlayController {
   readonly commitPrompt: (next: string, pushUndo?: boolean) => void;
   readonly handleApplySuggestion: (diag: PromptDiagnostic, sug: SuggestionOption) => void;
   readonly handleDismiss: (diag: PromptDiagnostic) => void;
+  readonly handleAddSpellWord: (word: string) => Promise<void>;
+  readonly handleInsertTemplate: (tpl: PromptTemplate) => void;
+  readonly handleIgnoreCurrentApp: () => Promise<void>;
   readonly handleCutRed: () => void;
   readonly handleAutoFix: () => void;
   readonly handleUndo: () => void;

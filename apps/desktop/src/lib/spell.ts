@@ -10,6 +10,7 @@ import { collectVocabWords, createSpellChecker, SEED_VOCAB, type SpellChecker, t
 let checker: SpellChecker | null = null;
 let loading: Promise<SpellChecker> | null = null;
 let version = 0;
+const pendingCustomWords = new Set<string>();
 const listeners = new Set<() => void>();
 
 function emit(): void {
@@ -19,6 +20,27 @@ function emit(): void {
 
 export function getSpellChecker(): SpellChecker | null {
   return checker;
+}
+
+/**
+ * Registers user-approved dictionary words immediately into the live spell checker
+ * (or queues them if the dictionary is still lazy-loading) and triggers instant re-analysis.
+ */
+export function addCustomSpellWords(words: Iterable<string>): void {
+  const toAdd: string[] = [];
+  for (const raw of words) {
+    const clean = raw.trim().toLowerCase();
+    if (!clean) continue;
+    if (!pendingCustomWords.has(clean)) {
+      pendingCustomWords.add(clean);
+      toAdd.push(clean);
+    }
+  }
+  if (toAdd.length === 0) return;
+  if (checker) {
+    checker.addWords(toAdd);
+  }
+  emit();
 }
 
 export function subscribeSpell(listener: () => void): () => void {
@@ -35,9 +57,16 @@ export function useSpellVersion(): number {
   return useSyncExternalStore(subscribeSpell, getVersion, getVersion);
 }
 
-export function loadSpellChecker(entries: readonly VocabEntry[] = SEED_VOCAB): Promise<SpellChecker> {
+export function loadSpellChecker(
+  entries: readonly VocabEntry[] = SEED_VOCAB,
+  customWords: readonly string[] = [],
+): Promise<SpellChecker> {
+  for (const w of customWords) {
+    const clean = w.trim().toLowerCase();
+    if (clean) pendingCustomWords.add(clean);
+  }
   if (checker) {
-    checker.addWords(collectVocabWords(entries));
+    checker.addWords([...collectVocabWords(entries), ...pendingCustomWords]);
     return Promise.resolve(checker);
   }
   loading ??= (async () => {
@@ -45,7 +74,10 @@ export function loadSpellChecker(entries: readonly VocabEntry[] = SEED_VOCAB): P
       import("@dictionary-en/index.aff?raw"),
       import("@dictionary-en/index.dic?raw"),
     ]);
-    const built = createSpellChecker(aff.default, dic.default, collectVocabWords(entries));
+    const built = createSpellChecker(aff.default, dic.default, [
+      ...collectVocabWords(entries),
+      ...pendingCustomWords,
+    ]);
     checker = built;
     emit();
     return built;
@@ -57,9 +89,13 @@ export function loadSpellChecker(entries: readonly VocabEntry[] = SEED_VOCAB): P
 }
 
 /** Schedules loading off the critical path; safe to call repeatedly. */
-export function scheduleSpellLoad(entries: readonly VocabEntry[], delayMs = 1200): () => void {
+export function scheduleSpellLoad(
+  entries: readonly VocabEntry[],
+  delayMs = 1200,
+  customWords: readonly string[] = [],
+): () => void {
   const timer = setTimeout(() => {
-    void loadSpellChecker(entries).catch(() => undefined);
+    void loadSpellChecker(entries, customWords).catch(() => undefined);
   }, delayMs);
   return () => clearTimeout(timer);
 }

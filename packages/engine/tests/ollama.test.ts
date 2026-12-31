@@ -155,6 +155,37 @@ describe("Ollama & AI adapter", () => {
     vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new Error("ECONNREFUSED")));
     await expect(warmOllamaModel("http://127.0.0.1:11434", "x")).resolves.toBe(false);
   });
+
+  it("invokes onToken incrementally while streaming Ollama NDJSON chunks", async () => {
+    const encoder = new TextEncoder();
+    const chunks = [
+      `${JSON.stringify({ message: { content: "Refactor " } })}\n`,
+      `${JSON.stringify({ message: { content: "parseConfig " } })}\n`,
+      `${JSON.stringify({ message: { content: "with strict types." }, done: true })}\n`,
+    ];
+    let idx = 0;
+    const stream = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        if (idx < chunks.length) {
+          controller.enqueue(encoder.encode(chunks[idx++]!));
+        } else {
+          controller.close();
+        }
+      },
+    });
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response(stream, { status: 200 })));
+
+    const partials: string[] = [];
+    const res = await rewriteWithAi("clean up parseConfig", "surgical", baseConfig, null, undefined, (partial) => {
+      partials.push(partial);
+    });
+    expect(partials).toEqual([
+      "Refactor",
+      "Refactor parseConfig",
+      "Refactor parseConfig with strict types.",
+    ]);
+    expect(res.rewritten).toBe("Refactor parseConfig with strict types.");
+  });
 });
 
 describe("chooseOllamaModel", () => {

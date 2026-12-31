@@ -9,8 +9,8 @@ import {
 } from "@codemirror/view";
 import { defaultKeymap, history, historyKeymap } from "@codemirror/commands";
 import { markdown, markdownLanguage } from "@codemirror/lang-markdown";
-import { languages } from "@codemirror/language-data";
 import { findMaskedRanges, structurePrompt, type PromptDiagnostic, type SuggestionOption } from "@procab/engine";
+import { CODE_LANGUAGES } from "@/lib/codeLanguages";
 
 interface SyncPayload {
   readonly diagnostics: readonly PromptDiagnostic[];
@@ -112,6 +112,7 @@ export interface PromptEditorProps {
   onSelectDiag: (id: string | null) => void;
   onApplySuggestion: (diag: PromptDiagnostic, sug: SuggestionOption) => void;
   onDismiss: (diag: PromptDiagnostic) => void;
+  onAddSpellWord?: (word: string) => void;
   focusSpan?: { start: number; end: number; nonce: number } | null;
   autoFocusToken?: number;
   placeholderText?: string;
@@ -128,14 +129,15 @@ export function PromptEditor({
   onSelectDiag,
   onApplySuggestion,
   onDismiss,
+  onAddSpellWord,
   focusSpan,
   autoFocusToken,
   placeholderText = DEFAULT_PLACEHOLDER,
 }: PromptEditorProps) {
   const hostRef = useRef<HTMLDivElement | null>(null);
   const viewRef = useRef<EditorView | null>(null);
-  const callbacksRef = useRef({ onChange, onSelectDiag, onApplySuggestion, onDismiss });
-  callbacksRef.current = { onChange, onSelectDiag, onApplySuggestion, onDismiss };
+  const callbacksRef = useRef({ onChange, onSelectDiag, onApplySuggestion, onDismiss, onAddSpellWord });
+  callbacksRef.current = { onChange, onSelectDiag, onApplySuggestion, onDismiss, onAddSpellWord };
 
   useEffect(() => {
     if (!hostRef.current) return;
@@ -170,6 +172,20 @@ export function PromptEditor({
             head.appendChild(badge);
 
             if (hit.category !== "strength") {
+              const headActions = document.createElement("div");
+              headActions.style.cssText = "display:flex;align-items:center;gap:4px;";
+              if (hit.category === "spelling" && callbacksRef.current.onAddSpellWord) {
+                const addBtn = document.createElement("button");
+                addBtn.type = "button";
+                addBtn.textContent = "+ DICT";
+                addBtn.style.cssText =
+                  "border:1.5px solid #0D0D0D;background:#FFFFFF;color:#0D0D0D;font-size:9.5px;font-weight:900;cursor:pointer;padding:1px 6px;";
+                addBtn.addEventListener("mousedown", (e) => {
+                  e.preventDefault();
+                  callbacksRef.current.onAddSpellWord?.(hit.original);
+                });
+                headActions.appendChild(addBtn);
+              }
               const dismissBtn = document.createElement("button");
               dismissBtn.type = "button";
               dismissBtn.textContent = "DISMISS";
@@ -179,7 +195,8 @@ export function PromptEditor({
                 e.preventDefault();
                 callbacksRef.current.onDismiss(hit);
               });
-              head.appendChild(dismissBtn);
+              headActions.appendChild(dismissBtn);
+              head.appendChild(headActions);
             }
             dom.appendChild(head);
 
@@ -251,7 +268,7 @@ export function PromptEditor({
         drawSelection(),
         keymap.of([...defaultKeymap, ...historyKeymap]),
         EditorView.lineWrapping,
-        markdown({ base: markdownLanguage, codeLanguages: languages }),
+        markdown({ base: markdownLanguage, codeLanguages: CODE_LANGUAGES }),
         procabField,
         procabDecorations,
         tooltipExt,

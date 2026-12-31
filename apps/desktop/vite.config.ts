@@ -44,5 +44,38 @@ export default defineConfig({
   build: {
     outDir: path.resolve(desktopDir, "dist"),
     emptyOutDir: true,
+    rollupOptions: {
+      output: {
+        manualChunks(id) {
+          if (
+            (id.includes("node_modules/@codemirror") &&
+              !id.includes("@codemirror/lang-javascript") &&
+              !id.includes("@codemirror/lang-python") &&
+              !id.includes("@codemirror/lang-rust") &&
+              !id.includes("@codemirror/lang-go") &&
+              !id.includes("@codemirror/lang-java") &&
+              !id.includes("@codemirror/lang-cpp") &&
+              !id.includes("@codemirror/lang-sql") &&
+              !id.includes("@codemirror/lang-json") &&
+              !id.includes("@codemirror/lang-html") &&
+              !id.includes("@codemirror/lang-css") &&
+              !id.includes("@codemirror/lang-yaml") &&
+              !id.includes("@codemirror/lang-xml")) ||
+            id.includes("node_modules/@lezer/common") ||
+            id.includes("node_modules/@lezer/highlight") ||
+            id.includes("node_modules/@lezer/markdown")
+          ) {
+            return "vendor-codemirror";
+          }
+          if (id.includes("node_modules/framer-motion")) {
+            return "vendor-motion";
+          }
+          if (id.includes("node_modules/react") || id.includes("node_modules/scheduler")) {
+            return "vendor-react";
+          }
+          return undefined;
+        },
+      },
+    },
   },
 });

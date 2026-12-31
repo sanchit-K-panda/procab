@@ -6,6 +6,7 @@ import {
   ipcMain,
   Menu,
   nativeImage,
+  safeStorage,
   screen,
   Tray,
 } from "electron";
@@ -22,13 +23,21 @@ import {
   listOllamaModels,
   looksLikePrompt,
   looksLikeScreenDump,
+  NewPromptTemplateInputSchema,
   NewVocabEntryInputSchema,
   rewriteWithAi,
   warmOllamaModel,
   type AnalysisReport,
   type RewriteMode,
 } from "@procab/engine";
-import { DesktopDb, type OverlayConfig } from "./db";
+import { DEFAULT_HOTKEY, DesktopDb, type OverlayConfig } from "./db";
+import { DesktopLogger } from "./logger";
+import { createSafeStorageCipher } from "./secrets";
+import {
+  computeWatcherRestartDelay,
+  createInitialWatcherHealth,
+  type WatcherHealth,
+} from "./watcherSupervisor";
 import {
   clampOverlayPosition,
   computeStudioWindowBounds,
@@ -39,24 +48,35 @@ let mainWindow: BrowserWindow | null = null;
 let overlayWindow: BrowserWindow | null = null;
 let tray: Tray | null = null;
 let db: DesktopDb | null = null;
+let logger: DesktopLogger | null = null;
 let isQuitting = false;
 
 type OverlayStage = "orb" | "pill" | "card";
 
 let overlayStage: OverlayStage = "orb";
 let overlayExpanded = false;
+let hotkeyRegistered = true;
 let overlayConfig: OverlayConfig = {
   enabled: true,
   clipboardWatch: true,
   liveFocusWatch: true,
   promptOnly: true,
+  launchAtLogin: false,
+  hotkey: DEFAULT_HOTKEY,
+  ignoredApps: [],
 };
 let clipboardTimer: ReturnType<typeof setInterval> | null = null;
 let lastClipboardText = "";
 let activeAiAbort: AbortController | null = null;
 let uiaProc: ChildProcess | null = null;
 let uiaStdoutBuffer = "";
+let uiaStderrTail = "";
 let uiaCmdSeq = 0;
+let uiaIntentionallyStopped = false;
+let watcherHealth: WatcherHealth = createInitialWatcherHealth();
+let watcherRestartTimer: ReturnType<typeof setTimeout> | null = null;
+let watcherHealthyTimer: ReturnType<typeof setTimeout> | null = null;
+let overlayMoveSaveTimer: ReturnType<typeof setTimeout> | null = null;
 const uiaPendingCmds = new Map<number, (ok: boolean) => void>();
 let lastFocusTarget: {
   hwnd: number;
@@ -101,17 +121,23 @@ function requestUiaResync(): void {
   sendUiaFireAndForget({ cmd: "resync" });
 }
 
+function resolveUnpackedPath(filePath: string): string {
+  return filePath.includes("app.asar")
+    ? filePath.replace("app.asar", "app.asar.unpacked")
+    : filePath;
+}
+
 // Native PNG/ICO icons (Electron nativeImage does NOT decode svg+xml data URLs on Windows).
 function loadAppIcon() {
   const file = process.platform === "win32" ? "icon.ico" : "icon.png";
-  const icoPath = path.join(__dirname, "assets", file);
-  const pngPath = path.join(__dirname, "assets", "icon.png");
+  const icoPath = resolveUnpackedPath(path.join(__dirname, "assets", file));
+  const pngPath = resolveUnpackedPath(path.join(__dirname, "assets", "icon.png"));
   const primary = nativeImage.createFromPath(icoPath);
   return primary.isEmpty() ? nativeImage.createFromPath(pngPath) : primary;
 }
 
 function loadTrayIcon() {
-  const trayPath = path.join(__dirname, "assets", "tray.png");
+  const trayPath = resolveUnpackedPath(path.join(__dirname, "assets", "tray.png"));
   const trayImg = nativeImage.createFromPath(trayPath);
   if (!trayImg.isEmpty()) return trayImg.resize({ width: 16, height: 16 });
   return loadAppIcon().resize({ width: 16, height: 16 });
@@ -133,18 +159,105 @@ function getDefaultOverlayAnchor(): { centerX: number; bottomY: number } {
 }
 
 function emitOverlayState(includeOverlay = true): void {
-  if (includeOverlay) {
-    overlayWindow?.webContents.send("procab:overlay:state", {
-      expanded: overlayExpanded,
-      stage: overlayStage,
-      config: overlayConfig,
-    });
-  }
-  mainWindow?.webContents.send("procab:overlay:state", {
+  const payload = {
     expanded: overlayExpanded,
     stage: overlayStage,
     config: overlayConfig,
+    hotkeyRegistered,
+  };
+  if (includeOverlay) {
+    overlayWindow?.webContents.send("procab:overlay:state", payload);
+  }
+  mainWindow?.webContents.send("procab:overlay:state", payload);
+}
+
+function registerOverlayHotkey(accelerator: string): boolean {
+  globalShortcut.unregisterAll();
+  const target = accelerator.trim() || DEFAULT_HOTKEY;
+  try {
+    const ok = globalShortcut.register(target, () => {
+      if (overlayWindow && overlayExpanded && overlayWindow.isFocused()) {
+        setOverlayExpanded(false);
+      } else {
+        summonOverlayExpanded();
+      }
+    });
+    hotkeyRegistered = ok;
+    if (!ok) {
+      logger?.warn("hotkey", "Could not register global shortcut", { accelerator: target });
+    }
+    return ok;
+  } catch (err) {
+    hotkeyRegistered = false;
+    logger?.warn("hotkey", "Invalid global shortcut", {
+      accelerator: target,
+      message: err instanceof Error ? err.message : String(err),
+    });
+    return false;
+  }
+}
+
+function applyLaunchAtLogin(openAtLogin: boolean): void {
+  if (process.platform !== "win32" && process.platform !== "darwin") return;
+  try {
+    app.setLoginItemSettings({ openAtLogin });
+  } catch (err) {
+    logger?.warn("boot", "Could not update launch-at-login setting", {
+      openAtLogin,
+      message: err instanceof Error ? err.message : String(err),
+    });
+  }
+}
+
+function isAppIgnored(processName: string, surfaceLabel: string, ignoredApps: readonly string[]): boolean {
+  if (ignoredApps.length === 0) return false;
+  const procLower = processName.trim().toLowerCase().replace(/\.exe$/i, "");
+  const labelLower = surfaceLabel.trim().toLowerCase();
+  return ignoredApps.some((item) => {
+    const norm = item.trim().toLowerCase().replace(/\.exe$/i, "");
+    if (!norm) return false;
+    return procLower === norm || labelLower === norm || procLower.includes(norm);
   });
+}
+
+function setWatcherHealth(next: WatcherHealth): void {
+  watcherHealth = next;
+  mainWindow?.webContents.send("procab:watcher:health", watcherHealth);
+  overlayWindow?.webContents.send("procab:watcher:health", watcherHealth);
+}
+
+function resetOverlayPosition(): void {
+  db?.setOverlayPosition(null);
+  if (!overlayWindow || overlayWindow.isDestroyed()) return;
+  const anchor = getDefaultOverlayAnchor();
+  const bounds = clampOverlayBounds(anchor.centerX, anchor.bottomY, OVERLAY_WIDTH, OVERLAY_HEIGHT);
+  overlayWindow.setPosition(bounds.x, bounds.y, false);
+}
+
+function reclampWindowsToDisplays(): void {
+  if (overlayWindow && !overlayWindow.isDestroyed()) {
+    const cur = overlayWindow.getBounds();
+    const workArea = screen.getDisplayNearestPoint({
+      x: Math.round(cur.x + cur.width / 2),
+      y: Math.round(cur.y + cur.height - 20),
+    }).workArea;
+    const clamped = clampOverlayPosition(cur.x, cur.y, cur.width, cur.height, workArea);
+    if (clamped.moved) {
+      overlayWindow.setPosition(clamped.x, clamped.y, false);
+      db?.setOverlayPosition({ x: clamped.x, y: clamped.y });
+    }
+  }
+  if (mainWindow && !mainWindow.isDestroyed() && !mainWindow.isMinimized() && !mainWindow.isMaximized()) {
+    const cur = mainWindow.getBounds();
+    const workArea = screen.getDisplayNearestPoint({
+      x: Math.round(cur.x + cur.width / 2),
+      y: Math.round(cur.y + cur.height / 2),
+    }).workArea;
+    const clamped = clampOverlayPosition(cur.x, cur.y, cur.width, cur.height, workArea, 12);
+    if (clamped.moved) {
+      mainWindow.setPosition(clamped.x, clamped.y, false);
+    }
+  }
 }
 
 function updateTrayMenu(): void {
@@ -161,6 +274,10 @@ function updateTrayMenu(): void {
       {
         label: "Expand Quick Editor (Ctrl+Shift+Space)",
         click: () => summonOverlayExpanded(),
+      },
+      {
+        label: "Reset Floating Orb Position",
+        click: () => resetOverlayPosition(),
       },
       {
         label: "Live Text-Box Watch (All Apps & Web)",
@@ -254,8 +371,19 @@ function createMainWindow(): BrowserWindow {
 }
 
 function createOverlayWindow(): BrowserWindow {
-  const anchor = getDefaultOverlayAnchor();
-  const bounds = clampOverlayBounds(anchor.centerX, anchor.bottomY, OVERLAY_WIDTH, OVERLAY_HEIGHT);
+  const savedPos = db?.getOverlayPosition() ?? null;
+  let bounds: { x: number; y: number; width: number; height: number };
+  if (savedPos) {
+    const workArea = screen.getDisplayNearestPoint({
+      x: Math.round(savedPos.x + OVERLAY_WIDTH / 2),
+      y: Math.round(savedPos.y + OVERLAY_HEIGHT - 20),
+    }).workArea;
+    const clamped = clampOverlayPosition(savedPos.x, savedPos.y, OVERLAY_WIDTH, OVERLAY_HEIGHT, workArea);
+    bounds = { x: clamped.x, y: clamped.y, width: OVERLAY_WIDTH, height: OVERLAY_HEIGHT };
+  } else {
+    const anchor = getDefaultOverlayAnchor();
+    bounds = clampOverlayBounds(anchor.centerX, anchor.bottomY, OVERLAY_WIDTH, OVERLAY_HEIGHT);
+  }
   const win = new BrowserWindow({
     ...bounds,
     frame: false,
@@ -301,6 +429,16 @@ function createOverlayWindow(): BrowserWindow {
     }
     emitOverlayState();
     requestUiaResync();
+  });
+
+  win.on("moved", () => {
+    if (overlayMoveSaveTimer) clearTimeout(overlayMoveSaveTimer);
+    overlayMoveSaveTimer = setTimeout(() => {
+      overlayMoveSaveTimer = null;
+      if (!overlayWindow || overlayWindow.isDestroyed()) return;
+      const b = overlayWindow.getBounds();
+      db?.setOverlayPosition({ x: b.x, y: b.y });
+    }, 350);
   });
 
   win.on("close", (event) => {
@@ -388,6 +526,8 @@ function toggleOverlayVisibility(): boolean {
 
 function applyOverlayConfig(next: OverlayConfig): void {
   const prevWatch = overlayConfig.liveFocusWatch;
+  const prevHotkey = overlayConfig.hotkey;
+  const prevLogin = overlayConfig.launchAtLogin;
   overlayConfig = db ? db.setOverlayConfig(next) : next;
   if (!overlayWindow) {
     overlayWindow = createOverlayWindow();
@@ -400,30 +540,106 @@ function applyOverlayConfig(next: OverlayConfig): void {
     overlayWindow.hide();
   }
   if (overlayConfig.liveFocusWatch !== prevWatch) {
-    if (overlayConfig.liveFocusWatch) startUiaWatcher();
-    else stopUiaWatcher();
+    if (overlayConfig.liveFocusWatch) startUiaWatcher(true);
+    else stopUiaWatcher(true);
+  }
+  if (overlayConfig.hotkey !== prevHotkey) {
+    registerOverlayHotkey(overlayConfig.hotkey);
+  }
+  if (overlayConfig.launchAtLogin !== prevLogin) {
+    applyLaunchAtLogin(overlayConfig.launchAtLogin);
   }
   emitOverlayState();
   updateTrayMenu();
 }
 
-function stopUiaWatcher(): void {
-  if (!uiaProc) return;
-  try {
-    uiaProc.kill();
-  } catch {
-    // Ignore kill errors on already-exited helper.
+function stopUiaWatcher(intentional = true): void {
+  if (intentional) {
+    uiaIntentionallyStopped = true;
   }
-  uiaProc = null;
+  if (watcherRestartTimer) {
+    clearTimeout(watcherRestartTimer);
+    watcherRestartTimer = null;
+  }
+  if (watcherHealthyTimer) {
+    clearTimeout(watcherHealthyTimer);
+    watcherHealthyTimer = null;
+  }
+  if (uiaProc) {
+    try {
+      uiaProc.kill();
+    } catch {
+      // Ignore kill errors on already-exited helper.
+    }
+    uiaProc = null;
+  }
   uiaStdoutBuffer = "";
+  uiaStderrTail = "";
   for (const [, resolve] of uiaPendingCmds) resolve(false);
   uiaPendingCmds.clear();
+  if (intentional) {
+    setWatcherHealth({
+      ...watcherHealth,
+      status: "stopped",
+      lastError: null,
+    });
+  }
 }
 
-function startUiaWatcher(): void {
+function scheduleWatcherRestart(reason: string): void {
+  if (uiaIntentionallyStopped || isQuitting || !overlayConfig.liveFocusWatch) return;
+  const nextCount = watcherHealth.restartCount + 1;
+  const delayMs = computeWatcherRestartDelay(nextCount);
+  if (delayMs === null) {
+    logger?.error("uia-watcher", "Max restarts reached; live watcher paused until manual restart", {
+      restartCount: nextCount,
+      reason,
+    });
+    setWatcherHealth({
+      ...watcherHealth,
+      status: "failed",
+      restartCount: nextCount,
+      lastError: reason,
+    });
+    return;
+  }
+  logger?.warn("uia-watcher", "Watcher exited unexpectedly; scheduling backoff restart", {
+    restartCount: nextCount,
+    delayMs,
+    reason,
+  });
+  setWatcherHealth({
+    ...watcherHealth,
+    status: "restarting",
+    restartCount: nextCount,
+    lastError: reason,
+  });
+  if (watcherRestartTimer) clearTimeout(watcherRestartTimer);
+  watcherRestartTimer = setTimeout(() => {
+    watcherRestartTimer = null;
+    startUiaWatcher();
+  }, delayMs);
+}
+
+function startUiaWatcher(resetFailures = false): void {
   if (process.platform !== "win32" || !overlayConfig.liveFocusWatch) return;
   if (uiaProc) return;
-  const scriptPath = path.join(__dirname, "uia-watcher.ps1");
+  uiaIntentionallyStopped = false;
+  if (watcherRestartTimer) {
+    clearTimeout(watcherRestartTimer);
+    watcherRestartTimer = null;
+  }
+  if (resetFailures) {
+    setWatcherHealth({
+      status: "starting",
+      restartCount: 0,
+      lastError: null,
+      lastReadyAt: watcherHealth.lastReadyAt,
+    });
+  } else {
+    setWatcherHealth({ ...watcherHealth, status: "starting" });
+  }
+  const scriptPath = resolveUnpackedPath(path.join(__dirname, "uia-watcher.ps1"));
   const child = spawn(
     "powershell.exe",
     [
@@ -440,9 +656,21 @@ function startUiaWatcher(): void {
       "-IntervalMs",
       "220",
     ],
-    { windowsHide: true, stdio: ["pipe", "pipe", "ignore"] },
+    { windowsHide: true, stdio: ["pipe", "pipe", "pipe"] },
   );
   uiaProc = child;
+  uiaStderrTail = "";
+
+  child.stderr?.setEncoding("utf8");
+  child.stderr?.on("data", (chunk: string) => {
+    uiaStderrTail = (uiaStderrTail + chunk).slice(-600);
+  });
+
+  child.on("error", (err) => {
+    if (uiaProc !== child) return;
+    uiaProc = null;
+    scheduleWatcherRestart(err.message || "Spawn error");
+  });
 
   child.stdout?.setEncoding("utf8");
   child.stdout?.on("data", (chunk: string) => {
@@ -466,6 +694,19 @@ function startUiaWatcher(): void {
         };
         if (raw.type === "ready") {
           syncIgnoredHwnds();
+          setWatcherHealth({
+            ...watcherHealth,
+            status: "running",
+            lastError: null,
+            lastReadyAt: new Date().toISOString(),
+          });
+          if (watcherHealthyTimer) clearTimeout(watcherHealthyTimer);
+          watcherHealthyTimer = setTimeout(() => {
+            watcherHealthyTimer = null;
+            if (watcherHealth.status === "running" && watcherHealth.restartCount > 0) {
+              setWatcherHealth({ ...watcherHealth, restartCount: 0 });
+            }
+          }, 15_000);
           continue;
         }
         if (raw.type === "cmd_done" && typeof raw.id === "number") {
@@ -485,6 +726,7 @@ function startUiaWatcher(): void {
         const meta = { processName, fieldName, windowTitle };
         if (isIgnoredFieldMeta(meta)) continue;
         const surfaceLabel = formatSurfaceLabel(processName, windowTitle);
+        if (isAppIgnored(processName, surfaceLabel, overlayConfig.ignoredApps)) continue;
         const hwnd = typeof raw.hwnd === "number" ? raw.hwnd : 0;
         const pid = typeof raw.pid === "number" ? raw.pid : 0;
         const isAiSurface = isAiOrCodingSurface(meta);
@@ -530,10 +772,19 @@ function startUiaWatcher(): void {
     }
   });
 
-  child.on("exit", () => {
-    if (uiaProc === child) {
-      uiaProc = null;
-      uiaStdoutBuffer = "";
+  child.on("exit", (code, signal) => {
+    if (uiaProc !== child) return;
+    uiaProc = null;
+    uiaStdoutBuffer = "";
+    if (watcherHealthyTimer) {
+      clearTimeout(watcherHealthyTimer);
+      watcherHealthyTimer = null;
+    }
+    for (const [, resolve] of uiaPendingCmds) resolve(false);
+    uiaPendingCmds.clear();
+    if (!uiaIntentionallyStopped && !isQuitting && overlayConfig.liveFocusWatch) {
+      const detail = uiaStderrTail.trim() || `exit code ${code ?? "null"}${signal ? ` (${signal})` : ""}`;
+      scheduleWatcherRestart(detail);
     }
   });
 }
@@ -691,7 +942,7 @@ function registerIpc(store: DesktopDb): void {
     return listOllamaModels(url);
   });
 
-  ipcMain.handle("procab:ai:rewrite", async (_evt, payload) => {
+  ipcMain.handle("procab:ai:rewrite", async (evt, payload) => {
     const parsed = z
       .object({
         prompt: z.string().min(1),
@@ -702,6 +953,7 @@ function registerIpc(store: DesktopDb): void {
     activeAiAbort?.abort();
     const controller = new AbortController();
     activeAiAbort = controller;
+    let lastEmit = 0;
     try {
       const config = store.getAiConfig();
       return await rewriteWithAi(
@@ -710,6 +962,14 @@ function registerIpc(store: DesktopDb): void {
         config,
         parsed.report as AnalysisReport | null,
         controller.signal,
+        (partial) => {
+          if (controller.signal.aborted || evt.sender.isDestroyed()) return;
+          const now = Date.now();
+          if (now - lastEmit >= 45) {
+            lastEmit = now;
+            evt.sender.send("procab:ai:stream", partial);
+          }
+        },
       );
     } finally {
       if (activeAiAbort === controller) {
@@ -739,10 +999,46 @@ function registerIpc(store: DesktopDb): void {
         clipboardWatch: z.boolean(),
         liveFocusWatch: z.boolean(),
         promptOnly: z.boolean(),
+        launchAtLogin: z.boolean().default(overlayConfig.launchAtLogin),
+        hotkey: z.string().min(1).max(64).default(overlayConfig.hotkey),
+        ignoredApps: z.array(z.string().max(48)).max(60).default(overlayConfig.ignoredApps),
       })
       .parse(cfg);
     applyOverlayConfig(parsed);
     return overlayConfig;
+  });
+
+  ipcMain.handle("procab:overlay:ignoreApp", (_evt, appName) => {
+    const clean = z.string().min(1).max(48).parse(appName).trim().toLowerCase();
+    const nextIgnored = [...new Set([...overlayConfig.ignoredApps, clean])].slice(0, 60);
+    applyOverlayConfig({ ...overlayConfig, ignoredApps: nextIgnored });
+    return overlayConfig;
+  });
+
+  ipcMain.handle("procab:spell:listWords", () => store.getCustomSpellWords());
+
+  ipcMain.handle("procab:spell:addWord", (_evt, word) => {
+    const next = store.addCustomSpellWord(z.string().min(1).max(64).parse(word));
+    mainWindow?.webContents.send("procab:spell:updated", next);
+    overlayWindow?.webContents.send("procab:spell:updated", next);
+    return next;
+  });
+
+  ipcMain.handle("procab:spell:removeWord", (_evt, word) => {
+    const next = store.removeCustomSpellWord(z.string().min(1).max(64).parse(word));
+    mainWindow?.webContents.send("procab:spell:updated", next);
+    overlayWindow?.webContents.send("procab:spell:updated", next);
+    return next;
+  });
+
+  ipcMain.handle("procab:templates:list", () => store.listTemplates());
+
+  ipcMain.handle("procab:templates:upsert", (_evt, input) => {
+    return store.upsertTemplate(NewPromptTemplateInputSchema.parse(input));
+  });
+
+  ipcMain.handle("procab:templates:remove", (_evt, id) => {
+    return store.removeTemplate(z.string().min(1).parse(id));
   });
 
   ipcMain.handle("procab:overlay:toggle", () => toggleOverlayVisibility());
@@ -774,6 +1070,66 @@ function registerIpc(store: DesktopDb): void {
       text: lastFocusTarget.text,
       hwnd: lastFocusTarget.hwnd,
     };
+  });
+
+  ipcMain.handle("procab:overlay:resetPosition", () => {
+    resetOverlayPosition();
+  });
+
+  ipcMain.handle("procab:watcher:getHealth", () => watcherHealth);
+
+  ipcMain.handle("procab:watcher:restart", () => {
+    stopUiaWatcher(true);
+    if (overlayConfig.liveFocusWatch) {
+      startUiaWatcher(true);
+    }
+    return watcherHealth;
+  });
+
+  ipcMain.handle("procab:diagnostics:snapshot", () => {
+    const aiCfg = store.getAiConfig();
+    const stats = store.getStats();
+    const displays = screen.getAllDisplays().map((d) => ({
+      width: d.bounds.width,
+      height: d.bounds.height,
+      scaleFactor: d.scaleFactor,
+    }));
+    const payload = {
+      generatedAt: new Date().toISOString(),
+      appVersion: app.getVersion(),
+      packaged: app.isPackaged,
+      platform: process.platform,
+      arch: process.arch,
+      versions: {
+        electron: process.versions.electron,
+        chrome: process.versions.chrome,
+        node: process.versions.node,
+      },
+      displays,
+      watcherHealth,
+      hotkeyRegistered,
+      overlayConfig: {
+        enabled: overlayConfig.enabled,
+        liveFocusWatch: overlayConfig.liveFocusWatch,
+        promptOnly: overlayConfig.promptOnly,
+        clipboardWatch: overlayConfig.clipboardWatch,
+        launchAtLogin: overlayConfig.launchAtLogin,
+        hotkey: overlayConfig.hotkey,
+        ignoredAppCount: overlayConfig.ignoredApps.length,
+      },
+      ai: {
+        provider: aiCfg.provider,
+        model: aiCfg.provider === "ollama" ? aiCfg.ollamaModel : aiCfg.apiModel,
+      },
+      db: {
+        entries: stats.entries,
+        userEntries: stats.userEntries,
+        historyCount: stats.historyCount,
+        recoveredFromCorrupt: store.recoveredFromCorrupt,
+      },
+      recentLogs: logger?.readTail(30) ?? [],
+    };
+    return JSON.stringify(payload, null, 2);
   });
 
   ipcMain.handle("procab:overlay:openStudio", (_evt, prompt) => {
@@ -857,19 +1213,41 @@ if (!gotLock) {
     if (process.platform === "win32") {
       app.setAppUserModelId("com.procab.studio");
     }
+    const userDataDir = app.getPath("userData");
+    logger = new DesktopLogger(path.join(userDataDir, "logs"));
+    logger.info("boot", "Procab desktop starting", { version: app.getVersion(), platform: process.platform });
+
+    process.on("uncaughtException", (err) => {
+      logger?.error("process", "Uncaught exception", { message: err.message });
+    });
+    process.on("unhandledRejection", (reason) => {
+      const msg = reason instanceof Error ? reason.message : String(reason);
+      logger?.error("process", "Unhandled rejection", { message: msg });
+    });
+
     // Spawn UIA watcher immediately in parallel with WASM SQLite + window boot to hide PowerShell's ~1.2s CLR startup.
-    startUiaWatcher();
-    const dbPath = path.join(app.getPath("userData"), "procab.db");
-    db = await DesktopDb.open(dbPath);
+    startUiaWatcher(true);
+    const dbPath = path.join(userDataDir, "procab.db");
+    const secretCipher = createSafeStorageCipher(safeStorage);
+    db = await DesktopDb.open(dbPath, {
+      secretCipher,
+      onRecovered(backupPath, reason) {
+        logger?.error("db", "Recovered corrupted SQLite database", { backupPath, reason });
+      },
+    });
     overlayConfig = db.getOverlayConfig();
     if (!overlayConfig.liveFocusWatch) {
-      stopUiaWatcher();
+      stopUiaWatcher(true);
     }
     registerIpc(db);
     mainWindow = createMainWindow();
     overlayWindow = createOverlayWindow();
     setupTray();
     startClipboardWatcher();
+
+    screen.on("display-metrics-changed", reclampWindowsToDisplays);
+    screen.on("display-removed", reclampWindowsToDisplays);
+    screen.on("display-added", reclampWindowsToDisplays);
 
     // Auto-select fast local model (e.g. 1.5b over 7b on CPU) and preload into RAM so first AI click doesn't time out.
     void (async () => {
@@ -886,21 +1264,27 @@ if (!gotLock) {
       await warmOllamaModel(cfg.ollamaUrl, activeModel);
     })();
 
-    globalShortcut.register("CommandOrControl+Shift+Space", () => {
-      if (overlayWindow && overlayExpanded && overlayWindow.isFocused()) {
-        setOverlayExpanded(false);
-      } else {
-        summonOverlayExpanded();
-      }
-    });
+    registerOverlayHotkey(overlayConfig.hotkey);
+    if (overlayConfig.launchAtLogin) {
+      applyLaunchAtLogin(true);
+    }
   });
 
   app.on("will-quit", () => {
-    stopUiaWatcher();
+    isQuitting = true;
+    if (overlayMoveSaveTimer) {
+      clearTimeout(overlayMoveSaveTimer);
+      overlayMoveSaveTimer = null;
+    }
+    stopUiaWatcher(true);
     if (clipboardTimer) clearInterval(clipboardTimer);
     globalShortcut.unregisterAll();
+    screen.removeListener("display-metrics-changed", reclampWindowsToDisplays);
+    screen.removeListener("display-removed", reclampWindowsToDisplays);
+    screen.removeListener("display-added", reclampWindowsToDisplays);
     db?.close();
     db = null;
+    logger?.info("boot", "Procab desktop exited cleanly");
   });
 
   app.on("window-all-closed", () => {

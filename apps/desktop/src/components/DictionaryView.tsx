@@ -1,11 +1,22 @@
-import { useMemo, useState, type FormEvent } from "react";
-import { Plus, Search, Trash2, X } from "lucide-react";
+import { useMemo, useRef, useState, type ChangeEvent, type FormEvent } from "react";
+import { Download, Plus, Search, Trash2, Upload, X } from "lucide-react";
 import { useProcabStore } from "@/store/useProcabStore";
 import { Button } from "@/components/ui/button";
 import { renderRichNodes } from "@/lib/utils";
 
 export function DictionaryView() {
-  const { entries, stats, addUserEntry, deleteUserEntry } = useProcabStore();
+  const {
+    entries,
+    stats,
+    customSpellWords,
+    addUserEntry,
+    deleteUserEntry,
+    removeSpellWord,
+    exportVocabularyJson,
+    importVocabularyJson,
+    notify,
+  } = useProcabStore();
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [query, setQuery] = useState("");
   const [domain, setDomain] = useState("");
   const [visibleCount, setVisibleCount] = useState(60);
@@ -66,8 +77,39 @@ export function DictionaryView() {
     }
   }
 
+  function handleExport() {
+    const json = exportVocabularyJson();
+    const blob = new Blob([json], { type: "application/json" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = "procab-vocabulary.json";
+    a.click();
+    URL.revokeObjectURL(url);
+    notify("Exported procab-vocabulary.json");
+  }
+
+  async function handleImport(ev: ChangeEvent<HTMLInputElement>) {
+    const file = ev.target.files?.[0];
+    ev.target.value = "";
+    if (!file) return;
+    try {
+      const text = await file.text();
+      await importVocabularyJson(text);
+    } catch {
+      notify("Import failed — invalid JSON pack");
+    }
+  }
+
   return (
     <div className="mx-auto flex w-full max-w-6xl flex-1 flex-col gap-4 overflow-y-auto px-6 py-5">
+      <input
+        ref={fileInputRef}
+        type="file"
+        accept="application/json,.json"
+        className="hidden"
+        onChange={(e) => void handleImport(e)}
+      />
       <div className="flex flex-wrap items-center gap-2.5">
         <div className="relative min-w-[260px] flex-1">
           <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[var(--ink)]" strokeWidth={2.5} />
@@ -99,11 +141,48 @@ export function DictionaryView() {
           ))}
         </select>
 
+        <Button variant="secondary" size="sm" className="h-10 rounded-none" onClick={handleExport}>
+          <Download className="h-3.5 w-3.5" />
+          Export
+        </Button>
+        <Button
+          variant="secondary"
+          size="sm"
+          className="h-10 rounded-none"
+          onClick={() => fileInputRef.current?.click()}
+        >
+          <Upload className="h-3.5 w-3.5" />
+          Import
+        </Button>
         <Button variant="primary" size="lg" className="h-10" onClick={() => setFormOpen((o) => !o)}>
           {formOpen ? <X className="h-4 w-4" strokeWidth={3} /> : <Plus className="h-4 w-4" strokeWidth={3} />}
           {formOpen ? "Cancel" : "Add Term"}
         </Button>
       </div>
+
+      {customSpellWords.length > 0 && (
+        <div className="brutal-card-sm flex flex-wrap items-center gap-1.5 bg-white px-3.5 py-2.5">
+          <span className="mr-1 font-mono text-[10px] font-black uppercase tracking-wider text-[var(--ink-muted)]">
+            Personal Spell Dictionary ({customSpellWords.length}):
+          </span>
+          {customSpellWords.map((w) => (
+            <span
+              key={w}
+              className="inline-flex items-center gap-1 rounded-full border-2 border-[var(--ink)] bg-[var(--paper)] px-2.5 py-0.5 font-mono text-[10.5px] font-bold text-[var(--ink)]"
+            >
+              {w}
+              <button
+                type="button"
+                onClick={() => void removeSpellWord(w)}
+                className="cursor-pointer text-[var(--ink-muted)] hover:text-[var(--red)]"
+                aria-label={`Remove ${w} from personal dictionary`}
+              >
+                <X className="h-3 w-3" />
+              </button>
+            </span>
+          ))}
+        </div>
+      )}
 
       {formOpen && (
         <form onSubmit={(e) => void handleSubmit(e)} className="brutal-card-red p-4">

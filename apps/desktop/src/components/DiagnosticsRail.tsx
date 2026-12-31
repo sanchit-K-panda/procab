@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { AnimatePresence, motion } from "framer-motion";
-import { AlertCircle, Check, ChevronDown, Info, Plus, X } from "lucide-react";
+import { AlertCircle, BookOpen, Check, ChevronDown, Info, Plus, X } from "lucide-react";
 import type { DiagnosticCategory, DocCheck, PromptDiagnostic, SuggestionOption } from "@procab/engine";
 import type { FilterCategory } from "@/store/useProcabStore";
 import { CrayonCursorMark } from "@/components/CrayonMark";
@@ -75,6 +75,7 @@ interface DiagnosticsRailProps {
   onSelect: (diag: PromptDiagnostic) => void;
   onApply: (diag: PromptDiagnostic, sug: SuggestionOption) => void;
   onDismiss: (diag: PromptDiagnostic) => void;
+  onAddSpellWord?: (word: string) => void;
   onInsertSnippet: (snippet: string, title: string) => void;
 }
 
@@ -88,6 +89,7 @@ export function DiagnosticsRail({
   onSelect,
   onApply,
   onDismiss,
+  onAddSpellWord,
   onInsertSnippet,
 }: DiagnosticsRailProps) {
   const [checksOpen, setChecksOpen] = useState(false);
@@ -253,7 +255,7 @@ export function DiagnosticsRail({
                       {renderRichNodes(d.message)}
                     </p>
 
-                    {d.suggestions.length > 0 && (
+                    {(d.suggestions.length > 0 || (d.category === "spelling" && onAddSpellWord)) && (
                       <div className="flex flex-wrap gap-1.5 pt-0.5">
                         {d.suggestions.slice(0, 3).map((sug, i) =>
                           sug.kind === "hint" && !sug.action ? (
@@ -284,6 +286,21 @@ export function DiagnosticsRail({
                               {formatActionLabel(sug.label, sug.kind)}
                             </motion.button>
                           ),
+                        )}
+                        {d.category === "spelling" && onAddSpellWord && (
+                          <motion.button
+                            type="button"
+                            whileHover={{ x: -1, y: -1.5 }}
+                            whileTap={{ x: 1, y: 1, scale: 0.95 }}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onAddSpellWord(d.original);
+                            }}
+                            className="inline-flex cursor-pointer items-center gap-1 rounded-full border-2 border-[var(--ink)] bg-white px-2.5 py-1 text-[10.5px] font-bold text-[var(--ink)] shadow-[2px_2px_0px_#0D0D0D] transition-colors hover:bg-[var(--ink)] hover:text-white"
+                          >
+                            <BookOpen className="h-3 w-3" />
+                            Add to Dictionary
+                          </motion.button>
                         )}
                       </div>
                     )}

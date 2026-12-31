@@ -1,7 +1,10 @@
 import {
   AiConfigSchema,
   listOllamaModels,
+  makeTemplateId,
+  PromptTemplateSchema,
   rewriteWithAi,
+  SEED_TEMPLATES,
   SEED_VOCAB,
   slugify,
   VocabEntrySchema,
@@ -9,7 +12,9 @@ import {
   type AiRewriteResult,
   type AnalysisReport,
   type HistoryItem,
+  type NewPromptTemplateInput,
   type NewVocabEntryInput,
+  type PromptTemplate,
   type RewriteMode,
   type StoreStats,
   type VocabEntry,
@@ -20,9 +25,10 @@ import type {
   OverlayStage,
   OverlayStateEvent,
   ProcabDesktopApi,
+  WatcherHealth,
 } from "../../electron/preload";
 
-export type { FocusTextEvent, OverlayConfig, OverlayStage, OverlayStateEvent };
+export type { FocusTextEvent, OverlayConfig, OverlayStage, OverlayStateEvent, WatcherHealth };
 
 declare global {
   interface Window {
@@ -34,6 +40,9 @@ const LS_USER_ENTRIES = "procab_v2_user_entries";
 const LS_HISTORY = "procab_v2_history";
 const LS_AI_CONFIG = "procab_v2_ai_config";
 const LS_OVERLAY_CONFIG = "procab_v2_overlay_config";
+const LS_SPELL_WORDS = "procab_v2_spell_words";
+const LS_USER_TEMPLATES = "procab_v2_user_templates";
+export const DEFAULT_OVERLAY_HOTKEY = "CommandOrControl+Shift+Space";
 
 function readJson<T>(key: string, fallback: T): T {
   try {
@@ -159,11 +168,19 @@ export const procabBackend = {
     report: AnalysisReport | null,
     config: AiConfig,
     signal?: AbortSignal,
+    onToken?: (partialText: string) => void,
   ): Promise<AiRewriteResult> {
-    if (window.procabApi) return window.procabApi.aiRewrite({ prompt, mode, report });
+    if (window.procabApi) {
+      const unsub = onToken ? window.procabApi.onAiStream(onToken) : null;
+      try {
+        return await window.procabApi.aiRewrite({ prompt, mode, report });
+      } finally {
+        unsub?.();
+      }
+    }
     const browserConfig =
       config.provider === "ollama" ? { ...config, ollamaUrl: `${window.location.origin}/ollama` } : config;
-    return rewriteWithAi(prompt, mode, browserConfig, report, signal);
+    return rewriteWithAi(prompt, mode, browserConfig, report, signal, onToken);
   },
 
   async cancelAiRewrite(): Promise<void> {
@@ -178,6 +195,11 @@ export const procabBackend = {
       clipboardWatch: typeof raw.clipboardWatch === "boolean" ? raw.clipboardWatch : true,
       liveFocusWatch: typeof raw.liveFocusWatch === "boolean" ? raw.liveFocusWatch : true,
       promptOnly: typeof raw.promptOnly === "boolean" ? raw.promptOnly : true,
+      launchAtLogin: typeof raw.launchAtLogin === "boolean" ? raw.launchAtLogin : false,
+      hotkey: typeof raw.hotkey === "string" && raw.hotkey.trim() ? raw.hotkey.trim() : DEFAULT_OVERLAY_HOTKEY,
+      ignoredApps: Array.isArray(raw.ignoredApps)
+        ? [...new Set(raw.ignoredApps.map((a) => String(a).trim().toLowerCase()).filter(Boolean))]
+        : [],
     };
   },
 
@@ -188,9 +210,73 @@ export const procabBackend = {
       clipboardWatch: Boolean(config.clipboardWatch),
       liveFocusWatch: Boolean(config.liveFocusWatch),
       promptOnly: Boolean(config.promptOnly),
+      launchAtLogin: Boolean(config.launchAtLogin),
+      hotkey: config.hotkey?.trim() || DEFAULT_OVERLAY_HOTKEY,
+      ignoredApps: [...new Set((config.ignoredApps ?? []).map((a) => String(a).trim().toLowerCase()).filter(Boolean))],
     };
     writeJson(LS_OVERLAY_CONFIG, valid);
     return valid;
+  },
+
+  async ignoreApp(appName: string): Promise<OverlayConfig> {
+    if (window.procabApi) return window.procabApi.ignoreApp(appName);
+    const current = await this.getOverlayConfig();
+    const clean = appName.trim().toLowerCase();
+    return this.setOverlayConfig({
+      ...current,
+      ignoredApps: [...new Set([...current.ignoredApps, clean].filter(Boolean))],
+    });
+  },
+
+  async listSpellWords(): Promise<string[]> {
+    if (window.procabApi) return window.procabApi.listSpellWords();
+    return readJson<string[]>(LS_SPELL_WORDS, []);
+  },
+
+  async addSpellWord(word: string): Promise<string[]> {
+    if (window.procabApi) return window.procabApi.addSpellWord(word);
+    const clean = word.trim().toLowerCase();
+    const current = readJson<string[]>(LS_SPELL_WORDS, []);
+    const next = clean ? [...new Set([...current, clean])].sort() : current;
+    writeJson(LS_SPELL_WORDS, next);
+    return next;
+  },
+
+  async removeSpellWord(word: string): Promise<string[]> {
+    if (window.procabApi) return window.procabApi.removeSpellWord(word);
+    const clean = word.trim().toLowerCase();
+    const next = readJson<string[]>(LS_SPELL_WORDS, []).filter((w) => w !== clean);
+    writeJson(LS_SPELL_WORDS, next);
+    return next;
+  },
+
+  async listTemplates(): Promise<PromptTemplate[]> {
+    if (window.procabApi) return window.procabApi.listTemplates();
+    const user = readJson<PromptTemplate[]>(LS_USER_TEMPLATES, []);
+    const map = new Map<string, PromptTemplate>();
+    for (const t of SEED_TEMPLATES) map.set(t.id, t);
+    for (const t of user) map.set(t.id, t);
+    return [...map.values()].sort((a, b) =>
+      a.source === b.source ? a.title.localeCompare(b.title) : a.source === "user" ? -1 : 1,
+    );
+  },
+
+  async upsertTemplate(input: NewPromptTemplateInput): Promise<PromptTemplate> {
+    if (window.procabApi) return window.procabApi.upsertTemplate(input);
+    const id = makeTemplateId(input);
+    const tpl = PromptTemplateSchema.parse({ ...input, id, source: "user" });
+    const existing = readJson<PromptTemplate[]>(LS_USER_TEMPLATES, []).filter((t) => t.id !== tpl.id);
+    existing.unshift(tpl);
+    writeJson(LS_USER_TEMPLATES, existing);
+    return tpl;
+  },
+
+  async removeTemplate(id: string): Promise<boolean> {
+    if (window.procabApi) return window.procabApi.removeTemplate(id);
+    const existing = readJson<PromptTemplate[]>(LS_USER_TEMPLATES, []);
+    const next = existing.filter((t) => t.id !== id);
+    writeJson(LS_USER_TEMPLATES, next);
+    return next.length < existing.length;
   },
 
   async toggleOverlay(): Promise<boolean> {
@@ -213,6 +299,33 @@ export const procabBackend = {
   async getLatestFocus(): Promise<FocusTextEvent | null> {
     if (window.procabApi) return window.procabApi.getLatestFocus();
     return null;
+  },
+
+  async resetOverlayPosition(): Promise<void> {
+    if (window.procabApi) return window.procabApi.resetOverlayPosition();
+  },
+
+  async getWatcherHealth(): Promise<WatcherHealth> {
+    if (window.procabApi) return window.procabApi.getWatcherHealth();
+    return { status: "idle", restartCount: 0, lastError: null, lastReadyAt: null };
+  },
+
+  async restartWatcher(): Promise<WatcherHealth> {
+    if (window.procabApi) return window.procabApi.restartWatcher();
+    return { status: "idle", restartCount: 0, lastError: null, lastReadyAt: null };
+  },
+
+  async getDiagnosticsSnapshot(): Promise<string> {
+    if (window.procabApi) return window.procabApi.getDiagnosticsSnapshot();
+    return JSON.stringify(
+      {
+        generatedAt: new Date().toISOString(),
+        runtime: "browser-preview",
+        userAgent: navigator.userAgent,
+      },
+      null,
+      2,
+    );
   },
 
   async openStudio(prompt?: string): Promise<void> {

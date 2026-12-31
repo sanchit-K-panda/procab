@@ -2,17 +2,26 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   AiConfigSchema,
   analyzePrompt,
+  SEED_TEMPLATES,
   SEED_VOCAB,
   VocabIndex,
   type AiConfig,
   type PromptDiagnostic,
+  type PromptTemplate,
+  type RewriteMode,
   type SuggestionOption,
   type VocabEntry,
 } from "@procab/engine";
 import { applyDiagnosticEdit } from "@/components/PromptEditor";
-import { isElectronEnv, procabBackend, type OverlayConfig, type OverlayStage } from "@/lib/storage";
+import {
+  DEFAULT_OVERLAY_HOTKEY,
+  isElectronEnv,
+  procabBackend,
+  type OverlayConfig,
+  type OverlayStage,
+} from "@/lib/storage";
 import { formatOverlayError, shouldApplyIncomingStage } from "@/lib/overlayHelpers";
-import { getSpellChecker, scheduleSpellLoad, useSpellVersion } from "@/lib/spell";
+import { addCustomSpellWords, getSpellChecker, scheduleSpellLoad, useSpellVersion } from "@/lib/spell";
 import type { OverlayController, OverlayMetrics } from "./types";
 
 const FALLBACK_SAMPLE =
@@ -29,12 +38,17 @@ function dismissKey(d: PromptDiagnostic): string {
 export function useOverlayController(): OverlayController {
   const isDesktop = isElectronEnv();
   const [entries, setEntries] = useState<VocabEntry[]>([...SEED_VOCAB]);
+  const [templates, setTemplates] = useState<PromptTemplate[]>([...SEED_TEMPLATES]);
+  const [customSpellWords, setCustomSpellWords] = useState<string[]>([]);
   const [aiConfig, setAiConfig] = useState<AiConfig>(() => AiConfigSchema.parse({}));
   const [overlayConfig, setOverlayConfig] = useState<OverlayConfig>({
     enabled: true,
     clipboardWatch: true,
     liveFocusWatch: true,
     promptOnly: true,
+    launchAtLogin: false,
+    hotkey: DEFAULT_OVERLAY_HOTKEY,
+    ignoredApps: [],
   });
   const [stage, setStage] = useState<OverlayStage>(() => {
     if (isDesktop) return "orb";
@@ -54,7 +68,9 @@ export function useOverlayController(): OverlayController {
   const [cardMounted, setCardMounted] = useState(!isDesktop);
   const [cardVisible, setCardVisible] = useState(!isDesktop && stage === "card");
   const spellVersion = useSpellVersion();
+  const [aiMode, setAiMode] = useState<RewriteMode>("surgical");
   const [aiBusy, setAiBusy] = useState(false);
+  const [aiStreaming, setAiStreaming] = useState(false);
   const [aiElapsed, setAiElapsed] = useState(0);
   const [aiNote, setAiNote] = useState<string | null>(null);
   const [aiPreview, setAiPreview] = useState<string | null>(null);
@@ -95,7 +111,7 @@ export function useOverlayController(): OverlayController {
         spell: getSpellChecker() ?? undefined,
         spellIncludeTrailing: !typingActive,
       }),
-    // spellVersion updates once the offline Hunspell dictionary finishes lazy-loading.
+    // spellVersion updates once the offline Hunspell dictionary loads or custom words are added.
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [analyzedPrompt, index, typingActive, spellVersion],
   );
@@ -172,12 +188,17 @@ export function useOverlayController(): OverlayController {
   useEffect(() => {
     void Promise.all([
       procabBackend.listEntries(),
+      procabBackend.listTemplates(),
+      procabBackend.listSpellWords(),
       procabBackend.getAiConfig(),
       procabBackend.getOverlayConfig(),
       isDesktop ? procabBackend.getLatestFocus() : Promise.resolve(null),
       isDesktop ? procabBackend.readClipboard() : Promise.resolve(""),
-    ]).then(([loadedEntries, loadedAi, loadedOverlay, latestFocus, clip]) => {
+    ]).then(([loadedEntries, loadedTemplates, loadedSpellWords, loadedAi, loadedOverlay, latestFocus, clip]) => {
       setEntries(loadedEntries);
+      setTemplates(loadedTemplates);
+      setCustomSpellWords(loadedSpellWords);
+      addCustomSpellWords(loadedSpellWords);
       setAiConfig(loadedAi);
       setOverlayConfig(loadedOverlay);
       if (!isDesktop) return;
@@ -239,16 +260,21 @@ export function useOverlayController(): OverlayController {
         setStage(incoming);
       }
     });
+    const unsubSpell = window.procabApi.onSpellWordsUpdated((words) => {
+      setCustomSpellWords(words);
+      addCustomSpellWords(words);
+    });
     return () => {
       if (typingTimerRef.current) clearTimeout(typingTimerRef.current);
       unsubClip();
       unsubFocus();
       unsubState();
+      unsubSpell();
     };
   }, [isDesktop, triggerActivity]);
 
   useEffect(() => {
-    const stopSpellLoad = scheduleSpellLoad(entries, isDesktop ? 1200 : 150);
+    const stopSpellLoad = scheduleSpellLoad(entries, isDesktop ? 1200 : 150, customSpellWords);
     if (!isDesktop) return stopSpellLoad;
     // Pre-mount CodeMirror while idle so the very first pill -> card click has 0 ms mount overhead.
     const premount = setTimeout(() => setCardMounted(true), CARD_PREMOUNT_MS);
@@ -256,7 +282,7 @@ export function useOverlayController(): OverlayController {
       stopSpellLoad();
       clearTimeout(premount);
     };
-  }, [isDesktop, entries]);
+  }, [isDesktop, entries, customSpellWords]);
 
   useEffect(() => {
     if (stage === "card") {
@@ -297,10 +323,10 @@ export function useOverlayController(): OverlayController {
   }, [aiBusy]);
 
   useEffect(() => {
-    if (!aiNote) return;
+    if (!aiNote || aiBusy) return;
     const t = setTimeout(() => setAiNote(null), 2600);
     return () => clearTimeout(t);
-  }, [aiNote]);
+  }, [aiNote, aiBusy]);
 
   const commitPrompt = useCallback(
     (next: string, pushUndo = true) => {
@@ -342,6 +368,32 @@ export function useOverlayController(): OverlayController {
     });
     setActiveDiagId((prev) => (prev === diag.id ? null : prev));
   }, []);
+
+  const handleAddSpellWord = useCallback(async (word: string) => {
+    const clean = word.trim();
+    if (!clean) return;
+    addCustomSpellWords([clean]);
+    const updated = await procabBackend.addSpellWord(clean);
+    setCustomSpellWords(updated);
+    setAiNote(`ADDED "${clean.toUpperCase()}" TO DICTIONARY`);
+  }, []);
+
+  const handleInsertTemplate = useCallback(
+    (tpl: PromptTemplate) => {
+      commitPrompt(tpl.body, true);
+      setAiNote(`LOADED: ${tpl.title.toUpperCase()}`);
+    },
+    [commitPrompt],
+  );
+
+  const handleIgnoreCurrentApp = useCallback(async () => {
+    const target = surfaceLabel.trim();
+    if (!target || target === "CLIPBOARD") return;
+    const saved = await procabBackend.ignoreApp(target);
+    setOverlayConfig(saved);
+    setHasLiveTarget(false);
+    setAiNote(`MUTED ${target.toUpperCase()}`);
+  }, [surfaceLabel]);
 
   const handleCutRed = useCallback(() => {
     const fresh =
@@ -430,6 +482,7 @@ export function useOverlayController(): OverlayController {
     aiAbortRef.current = null;
     void procabBackend.cancelAiRewrite();
     setAiBusy(false);
+    setAiStreaming(false);
     setAiNote("AI CANCELLED");
   }, []);
 
@@ -442,20 +495,28 @@ export function useOverlayController(): OverlayController {
     const controller = new AbortController();
     aiAbortRef.current = controller;
     setAiBusy(true);
-    setAiNote("LOCAL AI…");
+    setAiStreaming(true);
+    setAiPreview("");
+    setAiNote(`LOCAL AI (${aiMode.replace("_", " ").toUpperCase()})…`);
     try {
-      const res = await procabBackend.aiRewrite(prompt, "surgical", report, aiConfig, controller.signal);
+      const res = await procabBackend.aiRewrite(prompt, aiMode, report, aiConfig, controller.signal, (partial) => {
+        if (!controller.signal.aborted && partial) {
+          setAiPreview(partial);
+        }
+      });
       if (controller.signal.aborted) return;
       setAiPreview(res.rewritten);
       setAiNote(`READY · ${Math.round(res.elapsedMs / 100) / 10}S`);
     } catch (err) {
       if (controller.signal.aborted) return;
+      setAiPreview(null);
       setAiNote(formatOverlayError(err));
     } finally {
       if (aiAbortRef.current === controller) aiAbortRef.current = null;
       setAiBusy(false);
+      setAiStreaming(false);
     }
-  }, [aiBusy, handleCancelAi, prompt, report, aiConfig]);
+  }, [aiBusy, aiMode, handleCancelAi, prompt, report, aiConfig]);
 
   const handleDropAiPreview = useCallback(() => setAiPreview(null), []);
 
@@ -514,6 +575,7 @@ export function useOverlayController(): OverlayController {
     hasLiveTarget,
     prompt,
     report,
+    templates,
     visibleDiags,
     topFixes,
     metrics,
@@ -524,10 +586,13 @@ export function useOverlayController(): OverlayController {
     typingActive,
     cardMounted,
     cardVisible,
+    aiMode,
     aiBusy,
+    aiStreaming,
     aiElapsed,
     aiNote,
     aiPreview,
+    setAiMode,
     setActiveDiagId,
     transitionToStage,
     handleSurfaceEnter,
@@ -536,6 +601,9 @@ export function useOverlayController(): OverlayController {
     commitPrompt,
     handleApplySuggestion,
     handleDismiss,
+    handleAddSpellWord,
+    handleInsertTemplate,
+    handleIgnoreCurrentApp,
     handleCutRed,
     handleAutoFix,
     handleUndo,

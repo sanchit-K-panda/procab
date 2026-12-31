@@ -3,6 +3,7 @@
   "private": true,
   "version": "2.0.0",
   "type": "module",
+  "main": "apps/desktop/dist-electron/main.cjs",
   "license": "MIT",
   "author": "sanchit-K-panda",
   "description": "Grammarly for AI coding prompts — real-time local prompt vocabulary, spelling & structure coach with a Wispr-style floating overlay.",

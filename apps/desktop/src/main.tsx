@@ -4,6 +4,7 @@ import "./index.css";
 import { App } from "./App";
 import { OverlayWidget } from "./components/OverlayWidget";
 import { CrayonFilters } from "./components/CrayonMark";
+import { ErrorBoundary } from "./components/ErrorBoundary";
 
 const rootEl = document.getElementById("root");
 if (!rootEl) {
@@ -18,6 +19,8 @@ if (isOverlayMode) {
 createRoot(rootEl).render(
   <StrictMode>
     <CrayonFilters />
-    {isOverlayMode ? <OverlayWidget /> : <App />}
+    <ErrorBoundary mode={isOverlayMode ? "overlay" : "studio"}>
+      {isOverlayMode ? <OverlayWidget /> : <App />}
+    </ErrorBoundary>
   </StrictMode>,
 );

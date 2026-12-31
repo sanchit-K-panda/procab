@@ -37,6 +37,7 @@ import { StartupSplash } from "@/components/StartupSplash";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { isElectronEnv } from "@/lib/storage";
+import { addCustomSpellWords } from "@/lib/spell";
 
 const TABS: readonly { id: ActiveTab; label: string }[] = [
   { id: "editor", label: "Editor" },
@@ -68,11 +69,24 @@ export function App() {
       useProcabStore.getState().notify("Loaded from floating orb");
     });
     const unsubOverlay = window.procabApi.onOverlayState((state) => {
-      useProcabStore.setState({ overlayConfig: state.config });
+      useProcabStore.setState({
+        overlayConfig: state.config,
+        ...(typeof state.hotkeyRegistered === "boolean" ? { hotkeyRegistered: state.hotkeyRegistered } : {}),
+      });
+    });
+    const unsubWatcher = window.procabApi.onWatcherHealth((watcherHealth) => {
+      useProcabStore.setState({ watcherHealth });
+    });
+    const unsubSpell = window.procabApi.onSpellWordsUpdated((customSpellWords) => {
+      addCustomSpellWords(customSpellWords);
+      useProcabStore.setState({ customSpellWords });
+      useProcabStore.getState().reanalyze();
     });
     return () => {
       unsubPrompt();
       unsubOverlay();
+      unsubWatcher();
+      unsubSpell();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -373,6 +387,7 @@ export function App() {
                 onSelectDiag={store.setActiveDiagId}
                 onApplySuggestion={handleApplySuggestion}
                 onDismiss={store.dismissDiag}
+                onAddSpellWord={(word) => void store.addSpellWord(word)}
                 focusSpan={focusSpan}
               />
             </div>
@@ -527,6 +542,7 @@ export function App() {
               }}
               onApply={handleApplySuggestion}
               onDismiss={store.dismissDiag}
+              onAddSpellWord={(word) => void store.addSpellWord(word)}
               onInsertSnippet={(snippet, title) => {
                 store.setPrompt(store.prompt.trimEnd() + snippet, { pushUndo: true });
                 store.notify(`Added: ${title}`);
