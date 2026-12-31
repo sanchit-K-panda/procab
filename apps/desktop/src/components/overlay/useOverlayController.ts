@@ -18,6 +18,7 @@ import {
   isElectronEnv,
   procabBackend,
   type OverlayConfig,
+  type OverlayDockAlign,
   type OverlayStage,
 } from "@/lib/storage";
 import { formatOverlayError, shouldApplyIncomingStage } from "@/lib/overlayHelpers";
@@ -57,6 +58,8 @@ export function useOverlayController(): OverlayController {
   });
   const [surfaceLabel, setSurfaceLabel] = useState<string>(isDesktop ? "" : "ANTIGRAVITY");
   const [hasLiveTarget, setHasLiveTarget] = useState(false);
+  const [dockAlign, setDockAlign] = useState<OverlayDockAlign>("center");
+  const [boxActive, setBoxActive] = useState(!isDesktop);
   const [prompt, setPrompt] = useState(isDesktop ? "" : FALLBACK_SAMPLE);
   const [analyzedPrompt, setAnalyzedPrompt] = useState(isDesktop ? "" : FALLBACK_SAMPLE);
   const [focusNonce, setFocusNonce] = useState(0);
@@ -205,6 +208,7 @@ export function useOverlayController(): OverlayController {
       if (latestFocus) {
         if (latestFocus.surfaceLabel) setSurfaceLabel(latestFocus.surfaceLabel);
         setHasLiveTarget(latestFocus.hwnd > 0);
+        if (latestFocus.hwnd > 0) setBoxActive(true);
         if (latestFocus.text.trim()) {
           setPrompt(latestFocus.text);
           setAnalyzedPrompt(latestFocus.text);
@@ -233,6 +237,7 @@ export function useOverlayController(): OverlayController {
       if (stageRef.current === "card") return;
       if (ev.surfaceLabel) setSurfaceLabel(ev.surfaceLabel);
       setHasLiveTarget(ev.hwnd > 0);
+      setBoxActive(true);
       setDismissed(new Set());
       setAiPreview(null);
       if (!ev.text.trim()) {
@@ -246,6 +251,8 @@ export function useOverlayController(): OverlayController {
     });
     const unsubState = window.procabApi.onOverlayState((state) => {
       setOverlayConfig(state.config);
+      if (state.align) setDockAlign(state.align);
+      if (typeof state.boxActive === "boolean") setBoxActive(state.boxActive);
       const incoming = state.stage ?? (state.expanded ? "card" : "orb");
       if (shouldApplyIncomingStage(stageRef.current, incoming, false)) {
         stageRef.current = incoming;
@@ -358,6 +365,23 @@ export function useOverlayController(): OverlayController {
       else setAiNote(sug.kind === "delete" ? "REMOVED" : `→ ${sug.label}`);
     },
     [prompt, commitPrompt],
+  );
+
+  // 1-click fix directly from the inline pop-up chip above the active text box.
+  const handleApplyInlineFix = useCallback(
+    async (diag: PromptDiagnostic, sug: SuggestionOption) => {
+      const next = applyDiagnosticEdit(prompt, diag, sug);
+      if (next === null) return;
+      commitPrompt(next, true);
+      setActiveDiagId(null);
+      if (isDesktop && hasLiveTarget) {
+        const ok = await procabBackend.applyInlineFix(next);
+        if (!ok) {
+          setAiNote("COPIED — PRESS CTRL+V");
+        }
+      }
+    },
+    [prompt, commitPrompt, isDesktop, hasLiveTarget],
   );
 
   const handleDismiss = useCallback((diag: PromptDiagnostic) => {
@@ -570,6 +594,8 @@ export function useOverlayController(): OverlayController {
   return {
     isDesktop,
     stage,
+    dockAlign,
+    boxActive,
     overlayConfig,
     surfaceLabel,
     hasLiveTarget,
@@ -600,6 +626,7 @@ export function useOverlayController(): OverlayController {
     handleSurfaceLeave,
     commitPrompt,
     handleApplySuggestion,
+    handleApplyInlineFix,
     handleDismiss,
     handleAddSpellWord,
     handleInsertTemplate,

@@ -1,5 +1,5 @@
 import { motion } from "framer-motion";
-import { ArrowUpRight, GripVertical, Minus } from "lucide-react";
+import { ArrowUpRight, Minus } from "lucide-react";
 import { CrayonCursorMark } from "@/components/CrayonMark";
 import { cn } from "@/lib/utils";
 import { LAYER_FADE, TAP_SPRING, type OverlayMetrics } from "./types";
@@ -30,20 +30,10 @@ export function OverlayPill({
       transition={LAYER_FADE}
       style={{ visibility: active ? "visible" : "hidden" }}
       className={cn(
-        "absolute inset-0 flex select-none items-center gap-1.5 px-2",
+        "absolute inset-0 flex select-none items-center gap-1.5 px-3",
         active ? "pointer-events-auto z-10" : "pointer-events-none z-0",
       )}
     >
-      <div
-        className={cn(
-          "flex h-8 w-5 shrink-0 cursor-grab items-center justify-center rounded-full text-[var(--ink-muted)] hover:bg-[var(--paper-dim)] active:cursor-grabbing",
-          active && "app-drag-region",
-        )}
-        aria-label="Drag status pill"
-      >
-        <GripVertical className="h-3.5 w-3.5" />
-      </div>
-
       <motion.button
         type="button"
         whileTap={{ scale: 0.97 }}

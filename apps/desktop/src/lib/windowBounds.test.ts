@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   clampOverlayPosition,
+  computeAnchoredOverlayPosition,
   computeStudioWindowBounds,
   readNativeWindowHandle,
 } from "../../electron/windowBounds";
@@ -77,5 +78,45 @@ describe("clampOverlayPosition", () => {
       y: 6,
       moved: true,
     });
+  });
+});
+
+describe("computeAnchoredOverlayPosition", () => {
+  const workArea = { x: 0, y: 0, width: 1280, height: 800 };
+
+  it("right-aligns overlay to Antigravity-style bottom-right prompt box", () => {
+    const res = computeAnchoredOverlayPosition(
+      { x: 991, y: 715, width: 258, height: 40 },
+      636,
+      548,
+      workArea,
+    );
+    expect(res.align).toBe("right");
+    expect(res.x + 636).toBe(1249);
+    expect(res.y + 548).toBe(709);
+  });
+
+  it("centers overlay above a middle-screen prompt box (e.g. ChatGPT / Claude)", () => {
+    const res = computeAnchoredOverlayPosition(
+      { x: 340, y: 690, width: 600, height: 60 },
+      636,
+      548,
+      workArea,
+    );
+    expect(res.align).toBe("center");
+    expect(res.x).toBe(322);
+    expect(res.y + 548).toBe(684);
+  });
+
+  it("left-aligns overlay to a left-docked prompt box without clipping off-screen", () => {
+    const res = computeAnchoredOverlayPosition(
+      { x: 16, y: 700, width: 280, height: 48 },
+      636,
+      548,
+      workArea,
+    );
+    expect(res.align).toBe("left");
+    expect(res.x).toBe(16);
+    expect(res.y + 548).toBe(694);
   });
 });

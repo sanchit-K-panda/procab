@@ -40,8 +40,11 @@ import {
 } from "./watcherSupervisor";
 import {
   clampOverlayPosition,
+  computeAnchoredOverlayPosition,
   computeStudioWindowBounds,
   readNativeWindowHandle,
+  type OverlayDockAlign,
+  type TargetRect,
 } from "./windowBounds";
 
 let mainWindow: BrowserWindow | null = null;
@@ -55,6 +58,9 @@ type OverlayStage = "orb" | "pill" | "card";
 
 let overlayStage: OverlayStage = "orb";
 let overlayExpanded = false;
+let overlayAlign: OverlayDockAlign = "center";
+let overlayBoxActive = false;
+let overlayBlurTimer: ReturnType<typeof setTimeout> | null = null;
 let hotkeyRegistered = true;
 let overlayConfig: OverlayConfig = {
   enabled: true,
@@ -85,6 +91,7 @@ let lastFocusTarget: {
   surfaceLabel: string;
   fieldName: string;
   text: string;
+  rect: TargetRect | null;
 } | null = null;
 
 // All three overlay stages (orb, pill, card) share ONE fixed transparent HWND size so
@@ -164,11 +171,46 @@ function emitOverlayState(includeOverlay = true): void {
     stage: overlayStage,
     config: overlayConfig,
     hotkeyRegistered,
+    align: overlayAlign,
+    boxActive: overlayBoxActive,
   };
   if (includeOverlay) {
     overlayWindow?.webContents.send("procab:overlay:state", payload);
   }
   mainWindow?.webContents.send("procab:overlay:state", payload);
+}
+
+function anchorOverlayToRect(rawRect: TargetRect | null): void {
+  if (!rawRect || rawRect.width <= 0 || rawRect.height <= 0) return;
+  if (!overlayWindow || overlayWindow.isDestroyed() || overlayStage === "card") return;
+  try {
+    const dip = screen.screenToDipRect(overlayWindow, {
+      x: Math.round(rawRect.x),
+      y: Math.round(rawRect.y),
+      width: Math.round(rawRect.width),
+      height: Math.round(rawRect.height),
+    });
+    const workArea = screen.getDisplayNearestPoint({
+      x: Math.round(dip.x + dip.width / 2),
+      y: Math.round(dip.y + dip.height / 2),
+    }).workArea;
+    const pos = computeAnchoredOverlayPosition(
+      { x: dip.x, y: dip.y, width: dip.width, height: dip.height },
+      OVERLAY_WIDTH,
+      OVERLAY_HEIGHT,
+      workArea,
+    );
+    const cur = overlayWindow.getBounds();
+    if (Math.abs(cur.x - pos.x) > 4 || Math.abs(cur.y - pos.y) > 4) {
+      overlayWindow.setPosition(pos.x, pos.y, false);
+    }
+    if (overlayAlign !== pos.align) {
+      overlayAlign = pos.align;
+      emitOverlayState(true);
+    }
+  } catch {
+    // Ignore transient display conversion issues.
+  }
 }
 
 function registerOverlayHotkey(accelerator: string): boolean {
@@ -371,19 +413,8 @@ function createMainWindow(): BrowserWindow {
 }
 
 function createOverlayWindow(): BrowserWindow {
-  const savedPos = db?.getOverlayPosition() ?? null;
-  let bounds: { x: number; y: number; width: number; height: number };
-  if (savedPos) {
-    const workArea = screen.getDisplayNearestPoint({
-      x: Math.round(savedPos.x + OVERLAY_WIDTH / 2),
-      y: Math.round(savedPos.y + OVERLAY_HEIGHT - 20),
-    }).workArea;
-    const clamped = clampOverlayPosition(savedPos.x, savedPos.y, OVERLAY_WIDTH, OVERLAY_HEIGHT, workArea);
-    bounds = { x: clamped.x, y: clamped.y, width: OVERLAY_WIDTH, height: OVERLAY_HEIGHT };
-  } else {
-    const anchor = getDefaultOverlayAnchor();
-    bounds = clampOverlayBounds(anchor.centerX, anchor.bottomY, OVERLAY_WIDTH, OVERLAY_HEIGHT);
-  }
+  const anchor = getDefaultOverlayAnchor();
+  const bounds = clampOverlayBounds(anchor.centerX, anchor.bottomY, OVERLAY_WIDTH, OVERLAY_HEIGHT);
   const win = new BrowserWindow({
     ...bounds,
     frame: false,
@@ -691,6 +722,7 @@ function startUiaWatcher(resetFailures = false): void {
           windowTitle?: string;
           fieldName?: string;
           text?: string;
+          rect?: { x?: number; y?: number; w?: number; h?: number };
         };
         if (raw.type === "ready") {
           syncIgnoredHwnds();
@@ -717,6 +749,19 @@ function startUiaWatcher(resetFailures = false): void {
           }
           continue;
         }
+        if (raw.type === "focus_blur") {
+          if (overlayStage === "card") continue;
+          if (overlayBlurTimer) clearTimeout(overlayBlurTimer);
+          overlayBlurTimer = setTimeout(() => {
+            overlayBlurTimer = null;
+            if (overlayStage === "card") return;
+            if (overlayBoxActive) {
+              overlayBoxActive = false;
+              emitOverlayState(true);
+            }
+          }, 550);
+          continue;
+        }
         // Never overwrite or steal cursor while the user has the Quick-Fix Card open!
         if (overlayStage === "card") continue;
         if (raw.type !== "focus_text" || typeof raw.text !== "string") continue;
@@ -729,12 +774,29 @@ function startUiaWatcher(resetFailures = false): void {
         if (isAppIgnored(processName, surfaceLabel, overlayConfig.ignoredApps)) continue;
         const hwnd = typeof raw.hwnd === "number" ? raw.hwnd : 0;
         const pid = typeof raw.pid === "number" ? raw.pid : 0;
+        const rect: TargetRect | null =
+          raw.rect &&
+          typeof raw.rect.x === "number" &&
+          typeof raw.rect.y === "number" &&
+          typeof raw.rect.w === "number" &&
+          typeof raw.rect.h === "number" &&
+          raw.rect.w > 0 &&
+          raw.rect.h > 0
+            ? { x: raw.rect.x, y: raw.rect.y, width: raw.rect.w, height: raw.rect.h }
+            : null;
         const isAiSurface = isAiOrCodingSurface(meta);
         const normalizedText = isPlaceholderEcho(raw.text, fieldName) ? "" : raw.text;
 
         if (!normalizedText.trim()) {
           if (hwnd > 0 && isAiSurface) {
-            lastFocusTarget = { hwnd, pid, processName, surfaceLabel, fieldName, text: "" };
+            if (overlayBlurTimer) {
+              clearTimeout(overlayBlurTimer);
+              overlayBlurTimer = null;
+            }
+            overlayBoxActive = true;
+            lastFocusTarget = { hwnd, pid, processName, surfaceLabel, fieldName, text: "", rect };
+            anchorOverlayToRect(rect);
+            emitOverlayState(true);
           }
           overlayWindow?.webContents.send("procab:focus:changed", {
             processName,
@@ -742,6 +804,7 @@ function startUiaWatcher(resetFailures = false): void {
             fieldName,
             text: "",
             hwnd: isAiSurface ? hwnd : 0,
+            rect,
           });
           continue;
         }
@@ -751,6 +814,11 @@ function startUiaWatcher(resetFailures = false): void {
         // keep the stricter promptOnly filter on general apps so casual chats stay quiet.
         const shouldTrack = isAiSurface || looksLikePrompt(normalizedText, meta, overlayConfig.promptOnly);
         if (!shouldTrack) continue;
+        if (overlayBlurTimer) {
+          clearTimeout(overlayBlurTimer);
+          overlayBlurTimer = null;
+        }
+        overlayBoxActive = true;
         lastFocusTarget = {
           hwnd,
           pid,
@@ -758,13 +826,17 @@ function startUiaWatcher(resetFailures = false): void {
           surfaceLabel,
           fieldName,
           text: normalizedText,
+          rect,
         };
+        anchorOverlayToRect(rect);
+        emitOverlayState(true);
         overlayWindow?.webContents.send("procab:focus:changed", {
           processName,
           surfaceLabel,
           fieldName,
           text: normalizedText,
           hwnd,
+          rect,
         });
       } catch {
         // Ignore malformed partial lines.
@@ -1195,6 +1267,33 @@ function registerIpc(store: DesktopDb): void {
     clipboard.writeText(parsed);
     const hwnd = lastFocusTarget?.hwnd ?? 0;
     const ok = await hideOverlayAndSend(hwnd, "replace");
+    if (ok && lastFocusTarget) {
+      lastFocusTarget = { ...lastFocusTarget, text: parsed };
+    }
+    setTimeout(() => {
+      lastClipboardText = prevClip;
+      clipboard.writeText(prevClip);
+    }, 260);
+    return ok;
+  });
+
+  // Inline 1-click fix: apply replacement straight into the active text box without leaving the app or opening the card.
+  ipcMain.handle("procab:overlay:applyInlineFix", async (_evt, text) => {
+    const parsed = z.string().parse(text);
+    const prevClip = (() => {
+      try {
+        return clipboard.readText();
+      } catch {
+        return "";
+      }
+    })();
+    lastClipboardText = parsed;
+    clipboard.writeText(parsed);
+    const hwnd = lastFocusTarget?.hwnd ?? 0;
+    const ok = await sendKeysToWindow(hwnd, "replace");
+    if (ok && lastFocusTarget) {
+      lastFocusTarget = { ...lastFocusTarget, text: parsed };
+    }
     setTimeout(() => {
       lastClipboardText = prevClip;
       clipboard.writeText(prevClip);
@@ -1275,6 +1374,10 @@ if (!gotLock) {
     if (overlayMoveSaveTimer) {
       clearTimeout(overlayMoveSaveTimer);
       overlayMoveSaveTimer = null;
+    }
+    if (overlayBlurTimer) {
+      clearTimeout(overlayBlurTimer);
+      overlayBlurTimer = null;
     }
     stopUiaWatcher(true);
     if (clipboardTimer) clearInterval(clipboardTimer);

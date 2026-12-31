@@ -213,6 +213,7 @@ $controlWalker = [System.Windows.Automation.TreeWalker]::ControlViewWalker
 
 $lastKey = ""
 $lastText = ""
+$wasInEditable = $false
 $lastTargetHwnd = [int64]0
 $lastTargetElement = $null
 $ignoreHwnds = New-Object 'System.Collections.Generic.HashSet[int64]'
@@ -383,6 +384,7 @@ while ($true) {
 
             $text = Get-EditableText $targetEl $ctype $rw $rh
             if ($text -ne $null) {
+              $wasInEditable = $true
               $lookupPid = if ($fgPid -gt 0) { $fgPid } else { $elPid }
               $procName = $procCache[$lookupPid]
               if (-not $procName) {
@@ -416,8 +418,18 @@ while ($true) {
                   rect = @{ x = $rx; y = $ry; w = $rw; h = $rh }
                 }
               }
+            } elseif ($wasInEditable) {
+              $wasInEditable = $false
+              $lastKey = ""
+              $lastText = ""
+              Emit-Json @{ type = "focus_blur" }
             }
           }
+        } elseif ($wasInEditable) {
+          $wasInEditable = $false
+          $lastKey = ""
+          $lastText = ""
+          Emit-Json @{ type = "focus_blur" }
         }
       }
     }

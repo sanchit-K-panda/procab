@@ -24,11 +24,15 @@ export interface OverlayConfig {
 
 export type OverlayStage = "orb" | "pill" | "card";
 
+export type OverlayDockAlign = "left" | "center" | "right";
+
 export interface OverlayStateEvent {
   expanded: boolean;
   stage: OverlayStage;
   config: OverlayConfig;
   hotkeyRegistered?: boolean;
+  align?: OverlayDockAlign;
+  boxActive?: boolean;
 }
 
 export type WatcherStatus = "idle" | "starting" | "running" | "restarting" | "stopped" | "failed";
@@ -90,6 +94,7 @@ export interface ProcabDesktopApi {
   copyAndHideOverlay: (text: string) => Promise<void>;
   pasteBackOverlay: (text: string) => Promise<boolean>;
   replaceInBox: (text: string) => Promise<boolean>;
+  applyInlineFix: (text: string) => Promise<boolean>;
   onClipboardPrompt: (cb: (text: string) => void) => () => void;
   onFocusPrompt: (cb: (ev: FocusTextEvent) => void) => () => void;
   onOverlayState: (cb: (state: OverlayStateEvent) => void) => () => void;
@@ -146,6 +151,7 @@ const api: ProcabDesktopApi = {
   copyAndHideOverlay: (text) => ipcRenderer.invoke("procab:overlay:copyAndHide", text),
   pasteBackOverlay: (text) => ipcRenderer.invoke("procab:overlay:pasteBack", text),
   replaceInBox: (text) => ipcRenderer.invoke("procab:overlay:replaceInBox", text),
+  applyInlineFix: (text) => ipcRenderer.invoke("procab:overlay:applyInlineFix", text),
   onClipboardPrompt: (cb) => subscribe<string>("procab:clipboard:changed", cb),
   onFocusPrompt: (cb) => subscribe<FocusTextEvent>("procab:focus:changed", cb),
   onOverlayState: (cb) => subscribe<OverlayStateEvent>("procab:overlay:state", cb),

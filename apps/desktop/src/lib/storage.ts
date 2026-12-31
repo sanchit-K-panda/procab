@@ -22,13 +22,14 @@ import {
 import type {
   FocusTextEvent,
   OverlayConfig,
+  OverlayDockAlign,
   OverlayStage,
   OverlayStateEvent,
   ProcabDesktopApi,
   WatcherHealth,
 } from "../../electron/preload";
 
-export type { FocusTextEvent, OverlayConfig, OverlayStage, OverlayStateEvent, WatcherHealth };
+export type { FocusTextEvent, OverlayConfig, OverlayDockAlign, OverlayStage, OverlayStateEvent, WatcherHealth };
 
 declare global {
   interface Window {
@@ -376,5 +377,15 @@ export const procabBackend = {
       // Ignore clipboard permission errors in preview mode.
     }
     return false;
+  },
+
+  async applyInlineFix(text: string): Promise<boolean> {
+    if (window.procabApi) return window.procabApi.applyInlineFix(text);
+    try {
+      await navigator.clipboard.writeText(text);
+    } catch {
+      // Ignore clipboard permission errors in preview mode.
+    }
+    return true;
   },
 };

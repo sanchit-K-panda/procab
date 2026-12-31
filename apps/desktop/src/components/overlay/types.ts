@@ -5,7 +5,7 @@ import type {
   RewriteMode,
   SuggestionOption,
 } from "@procab/engine";
-import type { OverlayConfig, OverlayStage } from "@/lib/storage";
+import type { OverlayConfig, OverlayDockAlign, OverlayStage } from "@/lib/storage";
 
 export const SMOOTH_EASE = [0.22, 1, 0.36, 1] as const;
 export const DOCK_SPRING = { type: "spring", stiffness: 520, damping: 38, mass: 0.68 } as const;
@@ -15,8 +15,8 @@ export const TAP_SPRING = { type: "spring", stiffness: 620, damping: 30 } as con
 export const LAYER_FADE = { duration: 0.12, ease: SMOOTH_EASE } as const;
 
 export const DOCK_SIZE: Readonly<Record<"orb" | "pill", { w: number; h: number; r: number }>> = {
-  orb: { w: 62, h: 62, r: 31 },
-  pill: { w: 304, h: 54, r: 27 },
+  orb: { w: 84, h: 36, r: 18 },
+  pill: { w: 292, h: 52, r: 26 },
 };
 
 export const CARD_SIZE = { w: 606, h: 518, r: 26 } as const;
@@ -44,6 +44,8 @@ export interface OverlayMetrics {
 export interface OverlayController {
   readonly isDesktop: boolean;
   readonly stage: OverlayStage;
+  readonly dockAlign: OverlayDockAlign;
+  readonly boxActive: boolean;
   readonly overlayConfig: OverlayConfig;
   readonly surfaceLabel: string;
   readonly hasLiveTarget: boolean;
@@ -74,6 +76,7 @@ export interface OverlayController {
   readonly handleSurfaceLeave: () => void;
   readonly commitPrompt: (next: string, pushUndo?: boolean) => void;
   readonly handleApplySuggestion: (diag: PromptDiagnostic, sug: SuggestionOption) => void;
+  readonly handleApplyInlineFix: (diag: PromptDiagnostic, sug: SuggestionOption) => Promise<void>;
   readonly handleDismiss: (diag: PromptDiagnostic) => void;
   readonly handleAddSpellWord: (word: string) => Promise<void>;
   readonly handleInsertTemplate: (tpl: PromptTemplate) => void;

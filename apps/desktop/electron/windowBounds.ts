@@ -91,3 +91,51 @@ export function clampOverlayPosition(
     moved: nextX !== Math.round(x) || nextY !== Math.round(y),
   };
 }
+
+export type OverlayDockAlign = "left" | "center" | "right";
+
+export interface TargetRect {
+  readonly x: number;
+  readonly y: number;
+  readonly width: number;
+  readonly height: number;
+}
+
+/**
+ * Computes where to anchor the fixed-size overlay window directly above
+ * a focused prompt text box, plus which horizontal edge the compact pill
+ * and inline fix pop-up should hug so they never cover unrelated screen content.
+ */
+export function computeAnchoredOverlayPosition(
+  target: TargetRect,
+  overlayWidth: number,
+  overlayHeight: number,
+  workArea: WorkArea,
+  gapPx = 6,
+  edgeMargin = 8,
+): { x: number; y: number; align: OverlayDockAlign } {
+  const centerX = target.x + target.width / 2;
+  const maxRight = workArea.x + workArea.width - edgeMargin;
+  const minLeft = workArea.x + edgeMargin;
+
+  let align: OverlayDockAlign = "center";
+  let rawX = centerX - overlayWidth / 2;
+
+  if (centerX + overlayWidth / 2 > maxRight) {
+    align = "right";
+    rawX = target.x + target.width - overlayWidth;
+  } else if (centerX - overlayWidth / 2 < minLeft) {
+    align = "left";
+    rawX = target.x;
+  }
+
+  const x = Math.round(Math.max(minLeft, Math.min(Math.max(minLeft, maxRight - overlayWidth), rawX)));
+
+  // Prefer sitting directly above the focused box; fall back to just below if near top of screen.
+  const minTop = workArea.y + edgeMargin;
+  const maxTop = Math.max(minTop, workArea.y + workArea.height - overlayHeight - edgeMargin);
+  const aboveY = target.y - gapPx - overlayHeight;
+  const y = Math.round(Math.max(minTop, Math.min(maxTop, aboveY)));
+
+  return { x, y, align };
+}
