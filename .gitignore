@@ -29,3 +29,7 @@ Thumbs.db
 desktop.ini
 *.tmp
 logo_preview.png
+
+# Local promotional video & Brag outputs (never commit binaries)
+brag-output/
+brag-output-*/
