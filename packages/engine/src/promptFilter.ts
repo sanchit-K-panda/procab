@@ -6,11 +6,14 @@
 export interface FocusMeta {
   readonly processName: string;
   readonly fieldName: string;
+  readonly windowTitle?: string;
 }
 
 const IGNORED_FIELD_RE = /\b(?:address(?: and search)? bar|omnibox|location bar|url|search with|find in page|filter files|username|email|password|otp|pin|credit card|card number|cvv|phone)\b/i;
 
 const AI_PROCESS_RE = /\b(?:antigravity|claude|chatgpt|cursor|windsurf|code|devenv|zed|trae|kiro|cody|copilot|perplexity|poe)\b/i;
+
+const AI_WINDOW_TITLE_RE = /\b(?:antigravity|chatgpt|claude|gemini|perplexity|poe|deepseek|grok|copilot|cursor|windsurf|ai studio|v0|bolt\.new|lovable)\b/i;
 
 const BROWSER_PROCESS_RE = /\b(?:chrome|msedge|edge|firefox|brave|opera|arc|vivaldi|chromium)\b/i;
 
@@ -23,6 +26,20 @@ const SINGLE_PHRASE_ALLOW_RE = /^\s*(?:fix|update|clean up|refactor|optimize|deb
 const SHELL_OR_PATH_RE = /^(?:https?:\/\/\S+$|[A-Za-z]:\\|\.{0,2}\/|git\s+|npm\s+|pnpm\s+|yarn\s+|pip\s+|cd\s+|ls\s+|dir\s+|docker\s+|curl\s+|SELECT\s+|INSERT\s+|UPDATE\s+|DELETE\s+)/i;
 
 const UI_CHROME_LINE_RE = /^(?:toggle sidebar|search conversations|more actions|new conversation|load older messages|conversation log|agent said|thought for \d+s|accept|reject)$/i;
+
+const PLACEHOLDER_ECHO_RE = /^(?:ask anything(?:,\s*@ to mention.*|\.{3}|…)?|message\s+(?:chatgpt|claude|gemini|input)|type a message(?:\.{3}|…)?|send a message(?:\.{3}|…)?|how can i help(?: you today)?\??|what can i help(?: with)?\??)$/i;
+
+/**
+ * Some Chromium/Electron inputs (including Antigravity's ComboBox) report their aria-label
+ * or placeholder text through UIA ValuePattern/TextPattern when the box is empty.
+ */
+export function isPlaceholderEcho(rawText: string, fieldName: string): boolean {
+  const trimmed = rawText.trim();
+  if (!trimmed || trimmed.length > 80) return false;
+  const normField = fieldName.trim().toLowerCase();
+  if (normField && trimmed.toLowerCase() === normField) return true;
+  return PLACEHOLDER_ECHO_RE.test(trimmed);
+}
 
 export function looksLikeScreenDump(rawText: string): boolean {
   const lines = rawText
@@ -56,6 +73,7 @@ export function isIgnoredFieldMeta(meta: FocusMeta): boolean {
 
 export function isAiOrCodingSurface(meta: FocusMeta): boolean {
   if (AI_PROCESS_RE.test(meta.processName)) return true;
+  if (meta.windowTitle && AI_WINDOW_TITLE_RE.test(meta.windowTitle)) return true;
   if (BROWSER_PROCESS_RE.test(meta.processName) && PROMPT_FIELD_RE.test(meta.fieldName)) return true;
   return false;
 }
@@ -89,14 +107,19 @@ export function looksLikePrompt(
   return TECH_PROMPT_CUE_RE.test(trimmed);
 }
 
-export function formatSurfaceLabel(processName: string): string {
+export function formatSurfaceLabel(processName: string, windowTitle = ""): string {
   const lower = processName.toLowerCase();
-  if (lower.includes("antigravity")) return "ANTIGRAVITY";
-  if (lower.includes("claude")) return "CLAUDE";
-  if (lower.includes("chatgpt")) return "CHATGPT";
-  if (lower.includes("cursor")) return "CURSOR";
-  if (lower.includes("windsurf")) return "WINDSURF";
-  if (lower === "code" || lower.includes("vscode")) return "VS CODE";
+  const titleLower = windowTitle.toLowerCase();
+  if (lower.includes("antigravity") || titleLower.includes("antigravity")) return "ANTIGRAVITY";
+  if (lower.includes("claude") || titleLower.includes("claude")) return "CLAUDE";
+  if (lower.includes("chatgpt") || titleLower.includes("chatgpt")) return "CHATGPT";
+  if (titleLower.includes("gemini") || titleLower.includes("ai studio")) return "GEMINI";
+  if (lower.includes("perplexity") || titleLower.includes("perplexity")) return "PERPLEXITY";
+  if (titleLower.includes("deepseek")) return "DEEPSEEK";
+  if (titleLower.includes("grok")) return "GROK";
+  if (lower.includes("cursor") || titleLower.includes("cursor")) return "CURSOR";
+  if (lower.includes("windsurf") || titleLower.includes("windsurf")) return "WINDSURF";
+  if (lower === "code" || lower.includes("vscode") || titleLower.includes("visual studio code")) return "VS CODE";
   if (lower.includes("chrome")) return "CHROME";
   if (lower.includes("msedge") || lower.includes("edge")) return "EDGE";
   if (lower.includes("firefox")) return "FIREFOX";

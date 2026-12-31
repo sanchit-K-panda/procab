@@ -1,5 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { formatSurfaceLabel, looksLikePrompt, looksLikeScreenDump } from "@procab/engine";
+import {
+  formatSurfaceLabel,
+  isAiOrCodingSurface,
+  isPlaceholderEcho,
+  looksLikePrompt,
+  looksLikeScreenDump,
+} from "@procab/engine";
 
 describe("looksLikePrompt", () => {
   it("accepts Antigravity ComboBox message input once 4+ words are typed", () => {
@@ -90,5 +96,36 @@ describe("looksLikePrompt", () => {
     expect(
       looksLikePrompt(realMultiLine, { processName: "Antigravity IDE", fieldName: "Message input" }),
     ).toBe(true);
+  });
+
+  it("detects AI web surfaces and workspace windows titled procab-v2 via windowTitle", () => {
+    expect(
+      isAiOrCodingSurface({
+        processName: "chrome",
+        fieldName: "",
+        windowTitle: "ChatGPT - Google Chrome",
+      }),
+    ).toBe(true);
+    expect(
+      isAiOrCodingSurface({
+        processName: "msedge",
+        fieldName: "",
+        windowTitle: "Claude - Microsoft Edge",
+      }),
+    ).toBe(true);
+    expect(formatSurfaceLabel("chrome", "ChatGPT - Google Chrome")).toBe("CHATGPT");
+    expect(formatSurfaceLabel("chrome", "Claude - Google Chrome")).toBe("CLAUDE");
+    expect(formatSurfaceLabel("chrome", "Google Gemini - Google Chrome")).toBe("GEMINI");
+    expect(
+      formatSurfaceLabel("Antigravity IDE", "procab-v2 - Antigravity IDE - .gitignore"),
+    ).toBe("ANTIGRAVITY");
+  });
+
+  it("filters empty-box aria-label/placeholder echoes without dropping real prompts", () => {
+    expect(isPlaceholderEcho("Message input", "Message input")).toBe(true);
+    expect(isPlaceholderEcho("Ask anything, @ to mention, / for actions", "Message input")).toBe(true);
+    expect(isPlaceholderEcho("Message ChatGPT", "")).toBe(true);
+    expect(isPlaceholderEcho("refactor this auth middleware with strict types", "Message input")).toBe(false);
+    expect(isPlaceholderEcho("ask anything about oauth token rotation", "Message input")).toBe(false);
   });
 });

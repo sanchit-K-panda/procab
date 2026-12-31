@@ -47,6 +47,7 @@ export {
   formatSurfaceLabel,
   isAiOrCodingSurface,
   isIgnoredFieldMeta,
+  isPlaceholderEcho,
   looksLikePrompt,
   looksLikeScreenDump,
 } from "./promptFilter";

@@ -210,6 +210,11 @@ export const procabBackend = {
     window.procabApi?.setOverlayClickThrough(ignore);
   },
 
+  async getLatestFocus(): Promise<FocusTextEvent | null> {
+    if (window.procabApi) return window.procabApi.getLatestFocus();
+    return null;
+  },
+
   async openStudio(prompt?: string): Promise<void> {
     if (window.procabApi) return window.procabApi.openStudio(prompt);
     if (prompt !== undefined) {

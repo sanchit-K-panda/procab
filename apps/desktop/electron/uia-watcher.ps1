@@ -9,7 +9,7 @@ $ErrorActionPreference = "SilentlyContinue"
 Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
 
 # Cache compiled Win32 helper DLL in %TEMP% so subsequent launches boot in ~40 ms instead of ~2.3 s csc.exe compile.
-$dllPath = Join-Path $env:TEMP "ProcabWin32_v4.dll"
+$dllPath = Join-Path $env:TEMP "ProcabWin32_v5.dll"
 $csharpSource = @"
 using System;
 using System.Collections.Concurrent;
@@ -102,9 +102,16 @@ public static class ProcabWin32 {
     t.Start();
   }
 
+  public static int GetWindowPid(IntPtr hWnd) {
+    if (hWnd == IntPtr.Zero) return 0;
+    uint pid;
+    GetWindowThreadProcessId(hWnd, out pid);
+    return (int)pid;
+  }
+
   public static string ReadWindowTitle(IntPtr hWnd) {
     if (hWnd == IntPtr.Zero) return "";
-    var sb = new StringBuilder(256);
+    var sb = new StringBuilder(512);
     int len = GetWindowText(hWnd, sb, sb.Capacity);
     return len > 0 ? sb.ToString() : "";
   }
@@ -196,31 +203,65 @@ if (Test-Path $dllPath) {
 
 $textPattern = [System.Windows.Automation.TextPattern]::Pattern
 $valuePattern = [System.Windows.Automation.ValuePattern]::Pattern
+$isReadOnlyAttr = [System.Windows.Automation.TextPattern]::IsReadOnlyAttribute
 $editType = [System.Windows.Automation.ControlType]::Edit
 $docType = [System.Windows.Automation.ControlType]::Document
 $comboType = [System.Windows.Automation.ControlType]::ComboBox
+$windowType = [System.Windows.Automation.ControlType]::Window
+$paneType = [System.Windows.Automation.ControlType]::Pane
+$controlWalker = [System.Windows.Automation.TreeWalker]::ControlViewWalker
 
 $lastKey = ""
 $lastText = ""
 $lastTargetHwnd = [int64]0
 $lastTargetElement = $null
+$ignoreHwnds = New-Object 'System.Collections.Generic.HashSet[int64]'
 
-function Get-EditableText($el, $ctype, $rectHeight) {
+function Resolve-EditableElement($el) {
+  $node = $el
+  for ($depth = 0; $depth -lt 4 -and $node -ne $null; $depth++) {
+    try {
+      $ct = $node.Current.ControlType
+      if ($ct -eq $editType -or $ct -eq $comboType -or $ct -eq $docType) {
+        return $node
+      }
+      if ($ct -eq $windowType -or $ct -eq $paneType) {
+        return $null
+      }
+      $node = $controlWalker.GetParent($node)
+    } catch {
+      return $null
+    }
+  }
+  return $null
+}
+
+function Get-EditableText($el, $ctype, $rectWidth, $rectHeight) {
   $vp = $null
   $hasVp = $el.TryGetCurrentPattern($valuePattern, [ref]$vp) -and ($vp -ne $null)
   if ($hasVp -and $vp.Current.IsReadOnly) {
     return $null
   }
 
-  # Chromium/Electron root web pages expose as ControlType.Document with large height and no writable ValuePattern.
-  # Only read ControlType.Document when it is a compact writable input box.
+  $tp = $null
+  $hasTp = $el.TryGetCurrentPattern($textPattern, [ref]$tp) -and ($tp -ne $null)
+
+  # Chromium/Electron root web pages expose as ControlType.Document with large height.
+  # Allow compact focused Document editors (e.g. ChatGPT / Claude / Gemini ProseMirror) even without ValuePattern,
+  # while strictly rejecting full-page documents and read-only frames.
   if ($ctype -eq $docType) {
-    if (-not $hasVp -or $vp.Current.IsReadOnly) { return $null }
-    if ($rectHeight -gt 420 -or $rectHeight -le 0) { return $null }
+    if ($rectHeight -le 0 -or $rectHeight -gt 420 -or $rectWidth -le 0) { return $null }
+    if (-not $hasVp) {
+      if (-not $hasTp) { return $null }
+      if (-not $el.Current.IsEnabled -or -not $el.Current.IsKeyboardFocusable) { return $null }
+      try {
+        $ro = $tp.DocumentRange.GetAttributeValue($isReadOnlyAttr)
+        if ($ro -eq $true) { return $null }
+      } catch {}
+    }
   }
 
-  $tp = $null
-  if ($el.TryGetCurrentPattern($textPattern, [ref]$tp) -and $tp -ne $null) {
+  if ($hasTp) {
     try {
       $raw = $tp.DocumentRange.GetText(12000)
       if ($raw -ne $null) {
@@ -255,6 +296,21 @@ function Handle-Command($line) {
     $cmd = $line | ConvertFrom-Json
     if ($cmd.cmd -eq "ping") {
       Emit-Json @{ type = "cmd_done"; id = [int]$cmd.id; ok = $true }
+      return
+    }
+    if ($cmd.cmd -eq "resync") {
+      $script:lastKey = ""
+      $script:lastText = ""
+      return
+    }
+    if ($cmd.cmd -eq "ignore_hwnds") {
+      $ignoreHwnds.Clear()
+      if ($cmd.hwnds -ne $null) {
+        foreach ($h in $cmd.hwnds) {
+          $hv = [int64]$h
+          if ($hv -gt 0) { [void]$ignoreHwnds.Add($hv) }
+        }
+      }
       return
     }
     if ($cmd.cmd -eq "keys") {
@@ -300,38 +356,51 @@ while ($true) {
     if ($focused -ne $null) {
       $cur = $focused.Current
       $elPid = [int]$cur.ProcessId
+      $hwnd = [int64][ProcabWin32]::GetForegroundWindow()
+      $fgPid = [ProcabWin32]::GetWindowPid([IntPtr]$hwnd)
+      $winTitle = [ProcabWin32]::ReadWindowTitle([IntPtr]$hwnd)
 
-      # Skip Procab itself and password fields strictly.
-      if ($elPid -ne 0 -and $elPid -ne $IgnorePid -and -not $cur.IsPassword) {
-        $hwnd = [int64][ProcabWin32]::GetForegroundWindow()
-        $winTitle = [ProcabWin32]::ReadWindowTitle([IntPtr]$hwnd)
-        if ($winTitle -notmatch '^Procab\b|^PROCAB\b') {
-          $ctype = $cur.ControlType
-          $isTextControl = ($ctype -eq $editType -or $ctype -eq $comboType -or $ctype -eq $docType)
+      # Skip ONLY Procab's own windows (by PID, registered HWND, or exact case-sensitive window title)
+      # and password fields — never match prefix regexes that falsely block editors/browsers titled "procab-v2".
+      $isOwnProcab = (
+        ($IgnorePid -gt 0 -and ($elPid -eq $IgnorePid -or $fgPid -eq $IgnorePid)) -or
+        ($hwnd -gt 0 -and $ignoreHwnds.Contains($hwnd)) -or
+        ($winTitle -ceq 'PROCAB — Crayon Prompt Studio') -or
+        ($winTitle -ceq 'Procab Studio')
+      )
 
-          if ($isTextControl) {
-            $rect = $cur.BoundingRectangle
+      if ($elPid -ne 0 -and -not $isOwnProcab -and -not $cur.IsPassword) {
+        $targetEl = Resolve-EditableElement $focused
+        if ($targetEl -ne $null) {
+          $tCur = $targetEl.Current
+          if (-not $tCur.IsPassword) {
+            $ctype = $tCur.ControlType
+            $rect = $tCur.BoundingRectangle
             $rx = 0; $ry = 0; $rw = 0; $rh = 0
             if (-not [double]::IsInfinity($rect.X) -and -not [double]::IsNaN($rect.X)) {
               $rx = [int]$rect.X; $ry = [int]$rect.Y; $rw = [int]$rect.Width; $rh = [int]$rect.Height
             }
 
-            $text = Get-EditableText $focused $ctype $rh
+            $text = Get-EditableText $targetEl $ctype $rw $rh
             if ($text -ne $null) {
-              $procName = $procCache[$elPid]
+              $lookupPid = if ($fgPid -gt 0) { $fgPid } else { $elPid }
+              $procName = $procCache[$lookupPid]
               if (-not $procName) {
-                $procObj = Get-Process -Id $elPid -ErrorAction SilentlyContinue
+                $procObj = Get-Process -Id $lookupPid -ErrorAction SilentlyContinue
+                if ($procObj -eq $null -and $elPid -ne $lookupPid) {
+                  $procObj = Get-Process -Id $elPid -ErrorAction SilentlyContinue
+                }
                 if ($procObj -ne $null) {
                   $procName = [string]$procObj.ProcessName
-                  $procCache[$elPid] = $procName
+                  $procCache[$lookupPid] = $procName
                 } else {
                   $procName = ""
                 }
               }
               $lastTargetHwnd = $hwnd
-              $lastTargetElement = $focused
-              $fieldName = [string]$cur.Name
-              $key = "$elPid|$hwnd|$fieldName"
+              $lastTargetElement = $targetEl
+              $fieldName = [string]$tCur.Name
+              $key = "$elPid|$hwnd|$fieldName|$winTitle"
               if ($key -ne $lastKey -or $text -ne $lastText) {
                 $lastKey = $key
                 $lastText = $text
@@ -340,6 +409,7 @@ while ($true) {
                   pid = $elPid
                   hwnd = $hwnd
                   processName = $procName
+                  windowTitle = $winTitle
                   fieldName = $fieldName
                   controlType = [string]$ctype.ProgrammaticName
                   text = $text

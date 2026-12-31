@@ -1,0 +1,70 @@
+import type { AnalysisReport, PromptDiagnostic, SuggestionOption } from "@procab/engine";
+import type { OverlayConfig, OverlayStage } from "@/lib/storage";
+
+export const SMOOTH_EASE = [0.22, 1, 0.36, 1] as const;
+export const DOCK_SPRING = { type: "spring", stiffness: 520, damping: 38, mass: 0.68 } as const;
+export const CARD_ENTER_SPRING = { type: "spring", stiffness: 520, damping: 36, mass: 0.72 } as const;
+export const CARD_EXIT_EASE = { duration: 0.16, ease: SMOOTH_EASE } as const;
+export const TAP_SPRING = { type: "spring", stiffness: 620, damping: 30 } as const;
+export const LAYER_FADE = { duration: 0.12, ease: SMOOTH_EASE } as const;
+
+export const DOCK_SIZE: Readonly<Record<"orb" | "pill", { w: number; h: number; r: number }>> = {
+  orb: { w: 62, h: 62, r: 31 },
+  pill: { w: 304, h: 54, r: 27 },
+};
+
+export const CARD_SIZE = { w: 606, h: 518, r: 26 } as const;
+
+export interface OverlayMetrics {
+  readonly hasText: boolean;
+  readonly score: number;
+  readonly scoreStrong: boolean;
+  readonly redCount: number;
+  readonly yellowCount: number;
+  readonly greenCount: number;
+  readonly fixCount: number;
+  readonly badgeColor: string;
+  readonly badgeFg: string;
+}
+
+export interface OverlayController {
+  readonly isDesktop: boolean;
+  readonly stage: OverlayStage;
+  readonly overlayConfig: OverlayConfig;
+  readonly surfaceLabel: string;
+  readonly hasLiveTarget: boolean;
+  readonly prompt: string;
+  readonly report: AnalysisReport;
+  readonly visibleDiags: readonly PromptDiagnostic[];
+  readonly topFixes: readonly PromptDiagnostic[];
+  readonly metrics: OverlayMetrics;
+  readonly activeDiagId: string | null;
+  readonly focusNonce: number;
+  readonly canUndo: boolean;
+  readonly pulseSeq: number;
+  readonly typingActive: boolean;
+  readonly cardMounted: boolean;
+  readonly cardVisible: boolean;
+  readonly aiBusy: boolean;
+  readonly aiElapsed: number;
+  readonly aiNote: string | null;
+  readonly aiPreview: string | null;
+  readonly setActiveDiagId: (id: string | null) => void;
+  readonly transitionToStage: (next: OverlayStage) => void;
+  readonly handleSurfaceEnter: () => void;
+  readonly handleSurfaceMove: () => void;
+  readonly handleSurfaceLeave: () => void;
+  readonly commitPrompt: (next: string, pushUndo?: boolean) => void;
+  readonly handleApplySuggestion: (diag: PromptDiagnostic, sug: SuggestionOption) => void;
+  readonly handleDismiss: (diag: PromptDiagnostic) => void;
+  readonly handleCutRed: () => void;
+  readonly handleAutoFix: () => void;
+  readonly handleUndo: () => void;
+  readonly handlePasteBack: (overrideText?: string) => Promise<void>;
+  readonly handleCopyOnly: () => Promise<void>;
+  readonly handleAiRewrite: () => Promise<void>;
+  readonly handleCancelAi: () => void;
+  readonly handleDropAiPreview: () => void;
+  readonly handleToggleWatch: () => Promise<void>;
+  readonly handleOpenStudio: () => Promise<void>;
+}

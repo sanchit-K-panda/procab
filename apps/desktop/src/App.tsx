@@ -33,6 +33,7 @@ import { AiDiffPanel } from "@/components/AiDiffPanel";
 import { SettingsDialog } from "@/components/SettingsDialog";
 import { CommandPalette } from "@/components/CommandPalette";
 import { CrayonCursorMark } from "@/components/CrayonMark";
+import { StartupSplash } from "@/components/StartupSplash";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { isElectronEnv } from "@/lib/storage";
@@ -49,6 +50,7 @@ export function App() {
   const [focusSpan, setFocusSpan] = useState<{ start: number; end: number; nonce: number } | null>(null);
   const [optionsOpen, setOptionsOpen] = useState(false);
   const [formatOpen, setFormatOpen] = useState(false);
+  const [showSplash, setShowSplash] = useState(true);
   const [showGuide, setShowGuide] = useState(() => {
     try {
       return localStorage.getItem("procab_seen_guide") !== "1";
@@ -134,12 +136,18 @@ export function App() {
 
   return (
     <div
-      className="paper-canvas flex h-screen flex-col overflow-hidden text-[var(--ink)]"
+      className="paper-canvas relative h-screen overflow-hidden text-[var(--ink)]"
       onClick={() => {
         if (optionsOpen) setOptionsOpen(false);
         if (formatOpen) setFormatOpen(false);
       }}
     >
+      <motion.div
+        initial={false}
+        animate={showSplash ? { scale: 0.965 } : { scale: 1 }}
+        transition={{ type: "spring", stiffness: 420, damping: 32, mass: 0.72 }}
+        className="flex h-full flex-col overflow-hidden"
+      >
       {/* Calm, uncluttered Top Bar */}
       <header
         className={cn(
@@ -189,7 +197,7 @@ export function App() {
             size="sm"
             className="rounded-full"
             onClick={() => void store.toggleOverlay()}
-            title="Show or hide floating cursor orb (Ctrl+Shift+Space)"
+            aria-label="Toggle floating cursor orb"
           >
             <Layers className="h-3.5 w-3.5" />
             <span className="hidden sm:inline">Orb</span>
@@ -198,7 +206,7 @@ export function App() {
             type="button"
             onClick={() => store.setPaletteOpen(true)}
             className="hidden h-7 cursor-pointer items-center gap-1 rounded-full border-2 border-[var(--ink)] bg-[var(--paper)] px-2.5 text-[10.5px] font-bold text-[var(--ink)] transition hover:bg-white md:inline-flex"
-            title="Open quick command palette"
+            aria-label="Open quick command palette"
           >
             <Command className="h-3 w-3" />
             <span className="font-mono text-[9.5px]">Ctrl+K</span>
@@ -207,15 +215,6 @@ export function App() {
             type="button"
             onClick={() => store.setSettingsOpen(true)}
             className="inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-full border-2 border-[var(--ink)] bg-white px-2.5 text-[11px] font-bold text-[var(--ink)] transition hover:bg-[var(--paper-dim)]"
-            title={
-              store.aiConfig.provider === "off"
-                ? "AI off (offline rules only) — Settings"
-                : store.ollamaOnline
-                  ? `Ollama online (${store.aiConfig.ollamaModel}) — Settings`
-                  : store.aiConfig.provider === "openai_compat"
-                    ? `API mode (${store.aiConfig.apiModel}) — Settings`
-                    : "Ollama offline — Settings"
-            }
             aria-label="Open settings"
           >
             <span
@@ -242,10 +241,10 @@ export function App() {
           animate={{ opacity: 1, y: 0 }}
           exit={{ opacity: 0, y: -4 }}
           transition={{ duration: 0.12, ease: "easeOut" }}
-          className="grid min-h-0 flex-1 grid-cols-1 overflow-hidden lg:grid-cols-[minmax(0,1.35fr)_minmax(350px,0.85fr)]"
+          className="grid min-h-0 flex-1 grid-cols-1 overflow-hidden min-[860px]:grid-cols-[minmax(0,1.35fr)_minmax(320px,0.85fr)]"
         >
           {/* Left Editor Column */}
-          <section className="flex min-h-0 min-w-0 flex-col gap-3 border-b-[2.5px] border-[var(--ink)] p-4 lg:border-b-0 lg:border-r-[2.5px]">
+          <section className="flex min-h-0 min-w-0 flex-col gap-3 border-b-[2.5px] border-[var(--ink)] p-4 min-[860px]:border-b-0 min-[860px]:border-r-[2.5px]">
             {/* One-time beginner quick guide */}
             <AnimatePresence>
               {showGuide && (
@@ -500,7 +499,6 @@ export function App() {
                   size="sm"
                   className="rounded-full"
                   aria-label="Clear prompt"
-                  title="Clear prompt"
                   onClick={() => store.setPrompt("", { pushUndo: true, clearDismissed: true })}
                 >
                   <Eraser className="h-3.5 w-3.5" />
@@ -643,6 +641,9 @@ export function App() {
           </motion.div>
         )}
       </AnimatePresence>
+      </motion.div>
+
+      {showSplash && <StartupSplash onComplete={() => setShowSplash(false)} />}
     </div>
   );
 }

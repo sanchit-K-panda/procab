@@ -18,6 +18,7 @@ import {
   formatSurfaceLabel,
   isAiOrCodingSurface,
   isIgnoredFieldMeta,
+  isPlaceholderEcho,
   listOllamaModels,
   looksLikePrompt,
   looksLikeScreenDump,
@@ -28,6 +29,11 @@ import {
   type RewriteMode,
 } from "@procab/engine";
 import { DesktopDb, type OverlayConfig } from "./db";
+import {
+  clampOverlayPosition,
+  computeStudioWindowBounds,
+  readNativeWindowHandle,
+} from "./windowBounds";
 
 let mainWindow: BrowserWindow | null = null;
 let overlayWindow: BrowserWindow | null = null;
@@ -61,17 +67,38 @@ let lastFocusTarget: {
   text: string;
 } | null = null;
 
-// Orb and pill share one transparent HWND size so orb <-> pill NEVER triggers a Windows DWM resize hitch.
-const COMPACT_WIDTH = 316;
-const COMPACT_HEIGHT = 104;
-const CARD_WIDTH = 636;
-const CARD_HEIGHT = 548;
+// All three overlay stages (orb, pill, card) share ONE fixed transparent HWND size so
+// orb <-> pill <-> card NEVER triggers a Windows DWM layered-window resize hitch or jump.
+const OVERLAY_WIDTH = 636;
+const OVERLAY_HEIGHT = 548;
 const BOTTOM_MARGIN = 14;
 const MAX_CLIPBOARD_LEN = 20_000;
 
-function getStageDimensions(stage: OverlayStage): { width: number; height: number } {
-  if (stage === "card") return { width: CARD_WIDTH, height: CARD_HEIGHT };
-  return { width: COMPACT_WIDTH, height: COMPACT_HEIGHT };
+function sendUiaFireAndForget(payload: Record<string, unknown>): void {
+  if (!uiaProc || uiaProc.killed || !uiaProc.stdin || uiaProc.stdin.destroyed) return;
+  try {
+    uiaProc.stdin.write(`${JSON.stringify(payload)}\n`);
+  } catch {
+    // Ignore broken pipe while watcher restarts or quits.
+  }
+}
+
+function syncIgnoredHwnds(): void {
+  const hwnds: number[] = [];
+  for (const win of [mainWindow, overlayWindow]) {
+    if (!win || win.isDestroyed()) continue;
+    try {
+      const h = readNativeWindowHandle(win.getNativeWindowHandle());
+      if (h > 0) hwnds.push(h);
+    } catch {
+      // Ignore handle read errors on closing windows.
+    }
+  }
+  sendUiaFireAndForget({ cmd: "ignore_hwnds", hwnds });
+}
+
+function requestUiaResync(): void {
+  sendUiaFireAndForget({ cmd: "resync" });
 }
 
 // Native PNG/ICO icons (Electron nativeImage does NOT decode svg+xml data URLs on Windows).
@@ -173,11 +200,13 @@ function updateTrayMenu(): void {
 
 function createMainWindow(): BrowserWindow {
   const icon = loadAppIcon();
+  const { bounds, minWidth, minHeight } = computeStudioWindowBounds(screen.getPrimaryDisplay().workArea);
   const win = new BrowserWindow({
-    width: 1360,
-    height: 860,
-    minWidth: 980,
-    minHeight: 620,
+    ...bounds,
+    minWidth,
+    minHeight,
+    fullscreen: false,
+    show: false,
     backgroundColor: "#F4F1EA",
     title: "Procab Studio",
     icon,
@@ -202,6 +231,13 @@ function createMainWindow(): BrowserWindow {
     void win.loadFile(path.join(__dirname, "../dist/index.html"));
   }
 
+  win.once("ready-to-show", () => {
+    if (win.isFullScreen()) win.setFullScreen(false);
+    if (win.isMaximized()) win.unmaximize();
+    win.show();
+    win.focus();
+  });
+
   win.on("close", (event) => {
     if (!isQuitting && tray) {
       event.preventDefault();
@@ -210,15 +246,16 @@ function createMainWindow(): BrowserWindow {
   });
   win.on("closed", () => {
     mainWindow = null;
+    syncIgnoredHwnds();
   });
 
+  syncIgnoredHwnds();
   return win;
 }
 
 function createOverlayWindow(): BrowserWindow {
   const anchor = getDefaultOverlayAnchor();
-  const dims = getStageDimensions(overlayStage);
-  const bounds = clampOverlayBounds(anchor.centerX, anchor.bottomY, dims.width, dims.height);
+  const bounds = clampOverlayBounds(anchor.centerX, anchor.bottomY, OVERLAY_WIDTH, OVERLAY_HEIGHT);
   const win = new BrowserWindow({
     ...bounds,
     frame: false,
@@ -255,6 +292,7 @@ function createOverlayWindow(): BrowserWindow {
   }
 
   win.once("ready-to-show", () => {
+    syncIgnoredHwnds();
     if (overlayStage !== "card") {
       win.setIgnoreMouseEvents(true, { forward: true });
     }
@@ -262,6 +300,7 @@ function createOverlayWindow(): BrowserWindow {
       win.showInactive();
     }
     emitOverlayState();
+    requestUiaResync();
   });
 
   win.on("close", (event) => {
@@ -273,8 +312,10 @@ function createOverlayWindow(): BrowserWindow {
 
   win.on("closed", () => {
     overlayWindow = null;
+    syncIgnoredHwnds();
   });
 
+  syncIgnoredHwnds();
   return win;
 }
 
@@ -290,25 +331,30 @@ function setOverlayStage(stage: OverlayStage, fromRenderer = false): void {
   if (!overlayWindow) {
     overlayWindow = createOverlayWindow();
   }
-  const cur = overlayWindow.getBounds();
-  const { width, height } = getStageDimensions(stage);
-  if (cur.width !== width || cur.height !== height) {
-    const anchorX = cur.x + cur.width / 2;
-    const anchorBottom = cur.y + cur.height;
-    const nextBounds = clampOverlayBounds(anchorX, anchorBottom, width, height);
-    overlayWindow.setBounds(nextBounds, false);
-  }
   if (stage === "card") {
+    const cur = overlayWindow.getBounds();
+    const workArea = screen.getDisplayNearestPoint({
+      x: Math.round(cur.x + cur.width / 2),
+      y: Math.round(cur.y + cur.height - 20),
+    }).workArea;
+    const clamped = clampOverlayPosition(cur.x, cur.y, cur.width, cur.height, workArea);
+    if (clamped.moved) {
+      overlayWindow.setPosition(clamped.x, clamped.y, false);
+    }
     overlayWindow.setIgnoreMouseEvents(false);
     if (!wasVisible) overlayWindow.setAlwaysOnTop(true, "screen-saver");
     overlayWindow.show();
     overlayWindow.focus();
   } else if (overlayConfig.enabled) {
-    overlayWindow.setIgnoreMouseEvents(true, { forward: true });
-    if (prevStage === "card" && overlayWindow.isFocused()) {
-      overlayWindow.blur();
+    if (prevStage === "card") {
+      overlayWindow.setIgnoreMouseEvents(true, { forward: true });
+      if (overlayWindow.isFocused()) {
+        overlayWindow.blur();
+      }
+      requestUiaResync();
     }
     if (!wasVisible) {
+      overlayWindow.setIgnoreMouseEvents(true, { forward: true });
       overlayWindow.setAlwaysOnTop(true, "screen-saver");
       overlayWindow.showInactive();
     }
@@ -414,9 +460,14 @@ function startUiaWatcher(): void {
           pid?: number;
           hwnd?: number;
           processName?: string;
+          windowTitle?: string;
           fieldName?: string;
           text?: string;
         };
+        if (raw.type === "ready") {
+          syncIgnoredHwnds();
+          continue;
+        }
         if (raw.type === "cmd_done" && typeof raw.id === "number") {
           const resolve = uiaPendingCmds.get(raw.id);
           if (resolve) {
@@ -429,15 +480,17 @@ function startUiaWatcher(): void {
         if (overlayStage === "card") continue;
         if (raw.type !== "focus_text" || typeof raw.text !== "string") continue;
         const processName = raw.processName ?? "";
+        const windowTitle = raw.windowTitle ?? "";
         const fieldName = raw.fieldName ?? "";
-        const meta = { processName, fieldName };
+        const meta = { processName, fieldName, windowTitle };
         if (isIgnoredFieldMeta(meta)) continue;
-        const surfaceLabel = formatSurfaceLabel(processName);
+        const surfaceLabel = formatSurfaceLabel(processName, windowTitle);
         const hwnd = typeof raw.hwnd === "number" ? raw.hwnd : 0;
         const pid = typeof raw.pid === "number" ? raw.pid : 0;
         const isAiSurface = isAiOrCodingSurface(meta);
+        const normalizedText = isPlaceholderEcho(raw.text, fieldName) ? "" : raw.text;
 
-        if (!raw.text.trim()) {
+        if (!normalizedText.trim()) {
           if (hwnd > 0 && isAiSurface) {
             lastFocusTarget = { hwnd, pid, processName, surfaceLabel, fieldName, text: "" };
           }
@@ -450,11 +503,11 @@ function startUiaWatcher(): void {
           });
           continue;
         }
-        if (looksLikeScreenDump(raw.text)) continue;
+        if (looksLikeScreenDump(normalizedText)) continue;
 
         // Detect AI / coding prompt boxes immediately on the very first word (zero 4-word wait);
         // keep the stricter promptOnly filter on general apps so casual chats stay quiet.
-        const shouldTrack = isAiSurface || looksLikePrompt(raw.text, meta, overlayConfig.promptOnly);
+        const shouldTrack = isAiSurface || looksLikePrompt(normalizedText, meta, overlayConfig.promptOnly);
         if (!shouldTrack) continue;
         lastFocusTarget = {
           hwnd,
@@ -462,13 +515,13 @@ function startUiaWatcher(): void {
           processName,
           surfaceLabel,
           fieldName,
-          text: raw.text,
+          text: normalizedText,
         };
         overlayWindow?.webContents.send("procab:focus:changed", {
           processName,
           surfaceLabel,
           fieldName,
-          text: raw.text,
+          text: normalizedText,
           hwnd,
         });
       } catch {
@@ -712,6 +765,17 @@ function registerIpc(store: DesktopDb): void {
     overlayWindow.setIgnoreMouseEvents(shouldIgnore, shouldIgnore ? { forward: true } : undefined);
   });
 
+  ipcMain.handle("procab:overlay:getFocus", () => {
+    if (!lastFocusTarget) return null;
+    return {
+      processName: lastFocusTarget.processName,
+      surfaceLabel: lastFocusTarget.surfaceLabel,
+      fieldName: lastFocusTarget.fieldName,
+      text: lastFocusTarget.text,
+      hwnd: lastFocusTarget.hwnd,
+    };
+  });
+
   ipcMain.handle("procab:overlay:openStudio", (_evt, prompt) => {
     showStudio(z.string().optional().parse(prompt));
     setOverlayStage("orb");
@@ -733,17 +797,11 @@ function registerIpc(store: DesktopDb): void {
   });
 
   // Hide the overlay HWND completely while pasting so Windows returns foreground ownership cleanly to target app,
-  // then re-show the compact orb inactive afterward.
+  // then re-show the compact orb inactive afterward — zero setBounds resize needed.
   const hideOverlayAndSend = async (hwnd: number, keys: "replace" | "^v"): Promise<boolean> => {
     overlayStage = "orb";
     overlayExpanded = false;
     if (overlayWindow && !overlayWindow.isDestroyed()) {
-      const cur = overlayWindow.getBounds();
-      const { width, height } = getStageDimensions("orb");
-      if (cur.width !== width || cur.height !== height) {
-        const nextBounds = clampOverlayBounds(cur.x + cur.width / 2, cur.y + cur.height, width, height);
-        overlayWindow.setBounds(nextBounds, false);
-      }
       overlayWindow.setIgnoreMouseEvents(true, { forward: true });
       overlayWindow.hide();
     }
@@ -755,6 +813,7 @@ function registerIpc(store: DesktopDb): void {
       overlayWindow.setAlwaysOnTop(true, "screen-saver");
       overlayWindow.showInactive();
     }
+    requestUiaResync();
     return ok;
   };
 

@@ -2,10 +2,10 @@ import { useEffect, useRef } from "react";
 import { EditorState, RangeSetBuilder, StateEffect, StateField } from "@codemirror/state";
 import {
   Decoration,
+  drawSelection,
   EditorView,
   hoverTooltip,
   keymap,
-  placeholder,
 } from "@codemirror/view";
 import { defaultKeymap, history, historyKeymap } from "@codemirror/commands";
 import { markdown, markdownLanguage } from "@codemirror/lang-markdown";
@@ -114,7 +114,11 @@ export interface PromptEditorProps {
   onDismiss: (diag: PromptDiagnostic) => void;
   focusSpan?: { start: number; end: number; nonce: number } | null;
   autoFocusToken?: number;
+  placeholderText?: string;
 }
+
+const DEFAULT_PLACEHOLDER =
+  "Write or paste your coding prompt here… Hover any underlined phrase for instant fixes, or press Ctrl+K for commands.";
 
 export function PromptEditor({
   value,
@@ -126,6 +130,7 @@ export function PromptEditor({
   onDismiss,
   focusSpan,
   autoFocusToken,
+  placeholderText = DEFAULT_PLACEHOLDER,
 }: PromptEditorProps) {
   const hostRef = useRef<HTMLDivElement | null>(null);
   const viewRef = useRef<EditorView | null>(null);
@@ -192,7 +197,7 @@ export function PromptEditor({
               const ctr = document.createElement("div");
               ctr.textContent = "VS: " + hit.contrast.replace(/`/g, "");
               ctr.style.cssText =
-                "font-size:11px;line-height:1.4;color:#2E2C28;background:#F4F1EA;border:2px solid #0D0D0D;border-left:4px solid #E61E14;padding:5px 8px;margin-bottom:8px;font-weight:600;";
+                "font-size:11px;line-height:1.4;color:#2E2C28;background:#F4F1EA;border:2px solid #0D0D0D;padding:5px 8px;margin-bottom:8px;font-weight:600;";
               dom.appendChild(ctr);
             }
 
@@ -243,12 +248,10 @@ export function PromptEditor({
       doc: value,
       extensions: [
         history(),
+        drawSelection(),
         keymap.of([...defaultKeymap, ...historyKeymap]),
         EditorView.lineWrapping,
         markdown({ base: markdownLanguage, codeLanguages: languages }),
-        placeholder(
-          "Write or paste your coding prompt here…\n\nHover any underlined phrase for instant floating replacements & contrasts, or press Ctrl+K for commands and local AI rewrites.",
-        ),
         procabField,
         procabDecorations,
         tooltipExt,
@@ -323,14 +326,33 @@ export function PromptEditor({
 
   return (
     <div
-      ref={hostRef}
+      className="app-no-drag relative h-full w-full cursor-text overflow-hidden"
       onMouseDown={(e) => {
         const view = viewRef.current;
-        if (view && e.target === hostRef.current) {
+        if (view && e.target === e.currentTarget) {
           view.focus();
         }
       }}
-      className="app-no-drag h-full w-full cursor-text overflow-hidden"
-    />
+    >
+      {!value && (
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute top-[18px] right-[20px] left-[27px] z-[1] select-none font-medium italic text-[var(--ink-muted)]"
+          style={{ fontSize: "16px", lineHeight: 1.78, fontFamily: "var(--font-ui)" }}
+        >
+          {placeholderText}
+        </div>
+      )}
+      <div
+        ref={hostRef}
+        onMouseDown={(e) => {
+          const view = viewRef.current;
+          if (view && e.target === hostRef.current) {
+            view.focus();
+          }
+        }}
+        className="h-full w-full"
+      />
+    </div>
   );
 }

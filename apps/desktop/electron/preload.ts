@@ -58,6 +58,7 @@ export interface ProcabDesktopApi {
   setOverlayExpanded: (expanded: boolean) => Promise<void>;
   setOverlayStage: (stage: OverlayStage) => Promise<void>;
   setOverlayClickThrough: (ignore: boolean) => void;
+  getLatestFocus: () => Promise<FocusTextEvent | null>;
   openStudio: (prompt?: string) => Promise<void>;
   readClipboard: () => Promise<string>;
   copyAndHideOverlay: (text: string) => Promise<void>;
@@ -99,6 +100,7 @@ const api: ProcabDesktopApi = {
   setOverlayExpanded: (expanded) => ipcRenderer.invoke("procab:overlay:setExpanded", expanded),
   setOverlayStage: (stage) => ipcRenderer.invoke("procab:overlay:setStage", stage),
   setOverlayClickThrough: (ignore) => ipcRenderer.send("procab:overlay:setClickThrough", ignore),
+  getLatestFocus: () => ipcRenderer.invoke("procab:overlay:getFocus"),
   openStudio: (prompt) => ipcRenderer.invoke("procab:overlay:openStudio", prompt),
   readClipboard: () => ipcRenderer.invoke("procab:clipboard:read"),
   copyAndHideOverlay: (text) => ipcRenderer.invoke("procab:overlay:copyAndHide", text),

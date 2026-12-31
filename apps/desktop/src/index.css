@@ -173,7 +173,6 @@ body.overlay-mode #root {
 
 .cm-content {
   min-height: 100%;
-  caret-color: var(--red);
   padding: 0;
   cursor: text;
 }
@@ -183,7 +182,7 @@ body.overlay-mode #root {
 }
 
 .cm-cursor {
-  border-left: 3px solid var(--red) !important;
+  border-left: 2.5px solid var(--red) !important;
 }
 
 .cm-selectionBackground {
