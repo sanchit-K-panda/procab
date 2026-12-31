@@ -4,6 +4,9 @@ node_modules/
 # Build outputs
 apps/desktop/dist/
 apps/desktop/dist-electron/
+training/procab_dataset.jsonl
+training/procab-lora-out/
+training/procab-gguf/
 *.tsbuildinfo
 
 # Local databases, secrets, and user state

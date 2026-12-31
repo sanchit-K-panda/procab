@@ -16,7 +16,7 @@ import {
   Wand2,
   X,
 } from "lucide-react";
-import { structurePrompt, type PromptDiagnostic, type SuggestionOption } from "@procab/engine";
+import { structurePrompt, type AudienceLevel, type PromptDiagnostic, type SuggestionOption, type TargetAgent } from "@procab/engine";
 import {
   getVisibleDiagnostics,
   SAMPLE_PROMPTS,
@@ -298,15 +298,13 @@ export function App() {
               )}
             </AnimatePresence>
 
-            {/* Minimal Editor Toolbar: Samples Dropdown + Options Popover */}
-            <div className="flex items-center justify-between gap-2">
-              <div className="flex items-center gap-2">
-                <label htmlFor="sample-picker" className="text-[11px] font-bold text-[var(--ink-muted)]">
-                  Try sample
-                </label>
+            {/* Minimal Editor Toolbar: Samples + Context Strip (Stack / Agent / Explain) + Options */}
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-1.5">
                 <select
                   id="sample-picker"
                   name="sample-picker"
+                  aria-label="Try sample prompt"
                   defaultValue=""
                   onChange={(e) => {
                     const key = e.target.value;
@@ -317,15 +315,62 @@ export function App() {
                     }
                     e.target.value = "";
                   }}
-                  className="h-7 cursor-pointer rounded-full border-2 border-[var(--ink)] bg-white px-3 pr-6 text-[11px] font-bold text-[var(--ink)] outline-none hover:bg-[var(--paper-dim)]"
+                  className="h-7 cursor-pointer rounded-full border-2 border-[var(--ink)] bg-white px-2.5 pr-5 text-[10.5px] font-bold text-[var(--ink)] outline-none hover:bg-[var(--paper-dim)]"
                 >
-                  <option value="">Choose an example…</option>
+                  <option value="">Try sample…</option>
                   {Object.entries(SAMPLE_PROMPTS).map(([key, sample]) => (
                     <option key={key} value={key}>
                       {sample.label}
                     </option>
                   ))}
                 </select>
+
+                <select
+                  aria-label="Project tech stack context"
+                  value={store.contextProfile.stack}
+                  onChange={(e) => store.setContextProfile({ stack: e.target.value })}
+                  className="h-7 cursor-pointer rounded-full border-2 border-[var(--ink)] bg-[var(--paper)] px-2.5 text-[10.5px] font-bold text-[var(--ink)] outline-none hover:bg-white"
+                >
+                  <option value="">Stack: Auto</option>
+                  <option value="React, TypeScript, Tailwind">React + TS</option>
+                  <option value="Next.js, TypeScript, PostgreSQL">Next.js + SQL</option>
+                  <option value="Python, FastAPI, Pytest">Python + FastAPI</option>
+                  <option value="Node.js, TypeScript, SQLite">Node + TS</option>
+                  <option value="Electron, React, TypeScript">Electron + React</option>
+                  <option value="Rust, Tokio">Rust</option>
+                </select>
+
+                <select
+                  aria-label="Target AI coding agent"
+                  value={store.contextProfile.targetAgent}
+                  onChange={(e) => store.setContextProfile({ targetAgent: e.target.value as TargetAgent })}
+                  className="h-7 cursor-pointer rounded-full border-2 border-[var(--ink)] bg-[var(--paper)] px-2.5 text-[10.5px] font-bold text-[var(--ink)] outline-none hover:bg-white"
+                >
+                  <option value="auto">Agent: Auto</option>
+                  <option value="antigravity">Antigravity</option>
+                  <option value="cursor">Cursor</option>
+                  <option value="claude_code">Claude Code</option>
+                  <option value="chatgpt">ChatGPT</option>
+                  <option value="copilot">Copilot</option>
+                </select>
+
+                <button
+                  type="button"
+                  onClick={() =>
+                    store.setContextProfile({
+                      audience: (store.contextProfile.audience === "beginner" ? "pro" : "beginner") as AudienceLevel,
+                    })
+                  }
+                  className={cn(
+                    "h-7 cursor-pointer rounded-full border-2 border-[var(--ink)] px-2.5 font-mono text-[10px] font-black uppercase transition",
+                    store.contextProfile.audience === "beginner"
+                      ? "bg-[#FFD600] text-[#0D0D0D]"
+                      : "bg-white text-[var(--ink)] hover:bg-[var(--paper-dim)]",
+                  )}
+                  aria-label="Toggle beginner explanations vs compact pro mode"
+                >
+                  {store.contextProfile.audience === "beginner" ? "Learn: ON" : "Pro Mode"}
+                </button>
               </div>
 
               <div className="relative" onClick={(e) => e.stopPropagation()}>
@@ -535,6 +580,7 @@ export function App() {
               docChecks={store.report.docChecks}
               filter={store.filter}
               activeId={store.activeDiagId}
+              audience={store.contextProfile.audience}
               onFilter={store.setFilter}
               onSelect={(diag) => {
                 store.setActiveDiagId(diag.id);
@@ -633,11 +679,14 @@ export function App() {
           original={store.prompt}
           result={store.aiResult}
           loading={store.aiLoading}
+          streamText={store.aiStreamText}
           error={store.aiError}
           modelName={store.aiConfig.provider === "ollama" ? store.aiConfig.ollamaModel : store.aiConfig.apiModel}
           onAccept={store.acceptAiRewrite}
           onCopy={(t) => void handleCopy(t)}
           onRetry={() => void store.runAiRewrite()}
+          onCancel={store.cancelAiRewrite}
+          onOpenSettings={() => store.setSettingsOpen(true)}
           onClose={() => store.setDiffOpen(false)}
         />
       )}

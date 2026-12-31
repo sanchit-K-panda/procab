@@ -1,10 +1,14 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   AiClientError,
+  buildProcabModelfile,
   chooseOllamaModel,
+  classifyOllamaModel,
   cleanRewriteText,
+  createProcabOllamaModel,
   listOllamaModels,
   rewriteWithAi,
+  stripThinkingBlocks,
   warmOllamaModel,
   type AiConfig,
 } from "@procab/engine";
@@ -215,14 +219,65 @@ describe("chooseOllamaModel", () => {
 });
 
 describe("cleanRewriteText", () => {
-  it("strips preambles, fences, leaked findings headers, and wrapping quotes", () => {
+  it("strips preambles, fences, thinking blocks, leaked context/findings headers, and wrapping quotes", () => {
     expect(cleanRewriteText("Here is the rewritten prompt:\n```\nUse strict types.\n```")).toBe("Use strict types.");
     expect(cleanRewriteText('"Use strict types."')).toBe("Use strict types.");
     expect(cleanRewriteText("<user_prompt>Cut filler.</user_prompt>")).toBe("Cut filler.");
+    expect(cleanRewriteText("<think>let me analyze this carefully...</think>\nRefactor `auth.ts` with guard clauses.")).toBe(
+      "Refactor `auth.ts` with guard clauses.",
+    );
+    expect(stripThinkingBlocks("<think>still thinking without close")).toBe("");
     expect(
       cleanRewriteText(
         'Deterministic findings (apply where correct):\n- "clean" -> Explicit criteria (Use rules.)\n\nConvert the logo to WebP.',
       ),
     ).toBe("Convert the logo to WebP.");
+  });
+});
+
+describe("Engine 2 & 3 — model classification, Modelfile, and few-shot steering", () => {
+  it("classifies models and prioritizes custom procab-coach over base models", () => {
+    expect(classifyOllamaModel("procab-coach:latest")).toBe("recommended");
+    expect(classifyOllamaModel("qwen2.5-coder:1.5b")).toBe("recommended");
+    expect(classifyOllamaModel("deepseek-r1:8b")).toBe("reasoning_slow");
+    expect(classifyOllamaModel("nomic-embed-text")).toBe("embedding");
+    expect(classifyOllamaModel("glm-5:cloud")).toBe("cloud");
+    expect(chooseOllamaModel("deepseek-r1:8b", ["qwen2.5-coder:1.5b", "procab-coach:latest", "deepseek-r1:8b"])).toBe(
+      "procab-coach:latest",
+    );
+  });
+
+  it("builds Modelfile and calls Ollama /api/create cleanly", async () => {
+    const mf = buildProcabModelfile("qwen2.5-coder:1.5b");
+    expect(mf).toContain("FROM qwen2.5-coder:1.5b");
+    expect(mf).toContain("PARAMETER temperature 0.1");
+
+    const fetchMock = vi.fn().mockResolvedValue({ ok: true });
+    vi.stubGlobal("fetch", fetchMock);
+    const created = await createProcabOllamaModel("http://127.0.0.1:11434", "qwen2.5-coder:1.5b");
+    expect(created).toEqual({ ok: true, model: "procab-coach" });
+    const [url, init] = fetchMock.mock.calls[0] as [string, { body: string }];
+    expect(url).toBe("http://127.0.0.1:11434/api/create");
+    expect(JSON.parse(init.body)).toMatchObject({ model: "procab-coach", from: "qwen2.5-coder:1.5b" });
+  });
+
+  it("sends multi-turn few-shot messages and locked decoding to Ollama and disables think on R1", async () => {
+    const fetchMock = vi.fn().mockResolvedValue(
+      new Response(`${JSON.stringify({ message: { content: "Diagnose the race condition." }, done: true })}\n`, {
+        status: 200,
+      }),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+    await rewriteWithAi("fix this bug", "surgical", { ...baseConfig, ollamaModel: "deepseek-r1:8b" });
+    const [, init] = fetchMock.mock.calls[0] as [string, { body: string }];
+    const body = JSON.parse(init.body) as {
+      think?: boolean;
+      options: { temperature: number; top_p: number };
+      messages: { role: string; content: string }[];
+    };
+    expect(body.think).toBe(false);
+    expect(body.options.temperature).toBe(0.1);
+    expect(body.options.top_p).toBe(0.15);
+    expect(body.messages.length).toBe(6);
   });
 });

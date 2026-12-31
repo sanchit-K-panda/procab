@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { AnimatePresence, motion } from "framer-motion";
 import { AlertCircle, BookOpen, Check, ChevronDown, Info, Plus, X } from "lucide-react";
-import type { DiagnosticCategory, DocCheck, PromptDiagnostic, SuggestionOption } from "@procab/engine";
+import type { AudienceLevel, DiagnosticCategory, DocCheck, PromptDiagnostic, SuggestionOption } from "@procab/engine";
 import type { FilterCategory } from "@/store/useProcabStore";
 import { CrayonCursorMark } from "@/components/CrayonMark";
 import { cn, renderRichNodes } from "@/lib/utils";
@@ -71,6 +71,7 @@ interface DiagnosticsRailProps {
   docChecks: readonly DocCheck[];
   filter: FilterCategory;
   activeId: string | null;
+  audience?: AudienceLevel;
   onFilter: (f: FilterCategory) => void;
   onSelect: (diag: PromptDiagnostic) => void;
   onApply: (diag: PromptDiagnostic, sug: SuggestionOption) => void;
@@ -85,6 +86,7 @@ export function DiagnosticsRail({
   docChecks,
   filter,
   activeId,
+  audience = "beginner",
   onFilter,
   onSelect,
   onApply,
@@ -254,6 +256,26 @@ export function DiagnosticsRail({
                     <p className="text-[11.5px] leading-relaxed text-[var(--ink-soft)]">
                       {renderRichNodes(d.message)}
                     </p>
+
+                    {audience === "beginner" && d.contrast && d.category !== "strength" && (
+                      <div className="rounded-xl border border-[var(--ink)]/25 bg-[var(--paper)] px-2.5 py-1.5 text-[10.5px] leading-snug text-[var(--ink-soft)]">
+                        <strong className="font-black text-[var(--ink)]">Why AI prefers this: </strong>
+                        {renderRichNodes(d.contrast)}
+                      </div>
+                    )}
+
+                    {audience === "beginner" && d.exampleBefore && d.exampleAfter && (
+                      <div className="flex flex-col gap-1 rounded-xl border border-dashed border-[var(--ink)]/40 bg-[#F4F1EA]/70 px-2.5 py-1.5 font-mono text-[10px] leading-snug">
+                        <div className="text-[var(--ink-muted)]">
+                          <span className="font-black text-[var(--red)]">✗ </span>
+                          {d.exampleBefore}
+                        </div>
+                        <div className="font-bold text-[var(--ink)]">
+                          <span className="font-black text-[#16A34A]">✓ </span>
+                          {d.exampleAfter}
+                        </div>
+                      </div>
+                    )}
 
                     {(d.suggestions.length > 0 || (d.category === "spelling" && onAddSpellWord)) && (
                       <div className="flex flex-wrap gap-1.5 pt-0.5">

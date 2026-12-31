@@ -111,7 +111,7 @@ const EXTRA_STRENGTH_SPECS: readonly {
 ];
 
 const TASK_SIGNALS: readonly (readonly [TaskType, RegExp])[] = [
-  ["bug_fix", /\b(?:fix|bug|error|crash|exception|traceback|stack trace|broken|fail(?:s|ing|ed)?|doesn't work|not working|wrong)\b/i],
+  ["bug_fix", /\b(?:fix|bug|error|crash(?:es|ing|ed)?|exception|traceback|stack trace|broken|fail(?:s|ing|ed)?|doesn'?t work|isn'?t working|not working|stopped working|freezes?|wrong)\b/i],
   ["refactor", /\b(?:refactor|clean up|simplify|restructure|rename|extract|decouple|modularize|flatten|dead code|readable)\b/i],
   ["performance", /\b(?:fast(?:er)?|slow(?:ly)?|latency|p95|p99|memory|ram|cpu|oom|optimize|profile|benchmark|lag|freeze|throughput)\b/i],
   ["testing", /\b(?:test|tests|unit test|integration|pytest|unittest|jest|vitest|fuzz|property|coverage|mock|fake|regression|verify)\b/i],
@@ -129,11 +129,14 @@ const TASK_LABELS: Readonly<Record<TaskType, string>> = {
   general: "General",
 };
 
-const STACK_RE = /\b(?:python|typescript|javascript|ts|js|react|next\.?js|vue|svelte|node|go|golang|rust|blood|java|c#|dotnet|sql|postgres(?:ql)?|sqlite|mysql|redis|html|css|tailwind|fastapi|django|flask|express|pytest|unittest|vitest|jest|powershell|bash|docker|k8s|kubernetes|grpc|graphql|rest|http|mcp|electron|tauri|codemirror)\b/i;
-const VERIFY_RE = /\b(?:test|tests|pytest|unittest|jest|vitest|benchmark|verify|assert|acceptance criteria|done when|pass(?:es|ing)?|check|lint|typecheck|mypy|tsc|repro|smoke test)\b/i;
-const CONSTRAINT_RE = /\b(?:must|constraint|constraints|non-goal|out of scope|minimal diff|surgical|behavior-preserving|no external|stdlib|zero dep|do not modify|don't touch|keep|preserve|backward compatible|limit|cap|under \d+|max \d+|timeout)\b/i;
+const STACK_RE = /\b(?:python|typescript|javascript|ts|js|react|next\.?js|vue|svelte|node|go|golang|rust|c\+\+|java|c#|dotnet|sql|postgres(?:ql)?|sqlite|mysql|redis|supabase|prisma|drizzle|stripe|html|css|tailwind|shadcn|radix|fastapi|django|flask|express|pytest|unittest|vitest|jest|playwright|cypress|powershell|bash|docker|k8s|kubernetes|grpc|graphql|rest|http|mcp|electron|tauri|codemirror|ollama|zustand|redux|vite)\b/i;
+const VERIFY_RE = /\b(?:test|tests|pytest|unittest|jest|vitest|playwright|benchmark|verify|assert|acceptance criteria|done when|pass(?:es|ing)?|check|lint|typecheck|mypy|tsc|repro|smoke test)\b/i;
+const CONSTRAINT_RE = /\b(?:must|constraint|constraints|non-goal|out of scope|scope lock|minimal diff|surgical|behavior-preserving|no external|stdlib|zero dep|do not modify|don't touch|only modify|only edit|keep|preserve|backward compatible|limit|cap|under \d+|max \d+|timeout)\b/i;
 const FORMAT_RE = /\b(?:json|yaml|markdown|table|bullet|bullets|diff|patch|code only|schema|csv|xml|one sentence|concise|step[- ]by[- ]step|format)\b/i;
 const EXPECTED_ACTUAL_RE = /\b(?:expected|actual|instead of|returns .* instead|should return|stack trace|traceback|repro|when i)\b/i;
+const FILE_ANCHOR_RE = /`[^`\n]{2,80}`|\b(?:src|apps|packages|components|pages|api|lib)\/[A-Za-z0-9._/-]+|\b[A-Za-z0-9_-]+\.(?:tsx?|jsx?|py|rs|go|sql|css|json|html|ps1|md|yml)\b|\b(?:function|class|component|hook|endpoint|route|table)\s+[A-Za-z0-9_/-]+/i;
+const PLAN_FIRST_RE = /\b(?:plan first|plan-first|before writing (?:any )?code|before (?:making |editing )?changes|outline (?:a |the )?plan|wait for (?:my )?approval|step-by-step plan)\b/i;
+const MEGA_FEATURE_HITS_RE = /\b(?:auth(?:entication)?|login|signup|dashboard|billing|stripe|payments?|database|schema|admin|notifications?|analytics|chat|search|uploads?|deploy(?:ment)?|settings|roles?)\b/gi;
 const DELIMITER_RE = /(?:```|~~~|<[a-z][a-z0-9_-]{1,24}>|^#{1,4}\s+|^\s*[-*]\s+|^\s*\d+\.\s+)/im;
 const IMPERATIVE_START_RE = /^\s*(?:build|create|add|implement|write|fix|debug|diagnose|refactor|optimize|profile|design|architect|review|explain|compare|analyze|audit|migrate|convert|extract|remove|delete|update|validate|parse|generate|test|benchmark|document|list|summarize|outline|inspect|check|map|run|plan|rewrite|simplify|split|merge|replace|introduce|enforce|configure|deploy|secure|sanitize|harden|prevent|stop|reduce|eliminate|avoid|make|use|keep|ensure|handle)\b/i;
 
@@ -332,6 +335,9 @@ function buildDocChecks(
   const hasConstraint = CONSTRAINT_RE.test(unmaskedText);
   const hasFormat = FORMAT_RE.test(unmaskedText);
   const hasExpAct = EXPECTED_ACTUAL_RE.test(unmaskedText);
+  const hasAnchor = FILE_ANCHOR_RE.test(fullText);
+  const hasPlanFirst = PLAN_FIRST_RE.test(unmaskedText);
+  const megaFeatureCount = new Set((unmaskedText.toLowerCase().match(MEGA_FEATURE_HITS_RE) ?? [])).size;
   const hasImperative = IMPERATIVE_START_RE.test(unmaskedText.trimStart());
 
   if (hasImperative) {
@@ -359,6 +365,29 @@ function buildDocChecks(
         ? "Clear bug context detected."
         : "Include 'Expected: ... Actual: ...' (plus repro input) to prevent symptom-only patches.",
       insertSnippet: "\n\nExpected: <correct behavior>\nActual: <current error or wrong output>",
+    });
+  }
+
+  if (["bug_fix", "refactor", "performance"].includes(taskType) && wordCount >= 5) {
+    checks.push({
+      id: "doc-anchor",
+      status: hasAnchor ? "pass" : "warn",
+      title: "Target file or symbol pinned",
+      tip: hasAnchor
+        ? "Exact file, symbol, or component anchor detected."
+        : "Why it matters: naming the exact file or function stops the AI from editing the wrong module.",
+      insertSnippet: "\n\nTarget files/symbols: `<file-path-or-function>`",
+    });
+  }
+
+  if (["feature", "architecture"].includes(taskType) && megaFeatureCount >= 3 && !hasPlanFirst) {
+    checks.push({
+      id: "doc-plan-first",
+      status: "warn",
+      title: "Multi-feature ask missing Plan-First Gate",
+      tip: "Why it matters: building 3+ subsystems in one shot causes AI doom loops. Ask for a file-by-file plan first and approve before edits.",
+      insertSnippet:
+        "\n\nPlan first: list the exact files you will create/modify and edge cases, then wait for my approval before writing code.",
     });
   }
 

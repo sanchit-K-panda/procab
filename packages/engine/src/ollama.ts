@@ -1,9 +1,13 @@
+import { extractPromptIntent, formatCloudIntentContext, formatCompactLocalContext } from "./intent";
 import {
   AiRewriteResultSchema,
   type AiConfig,
   type AiRewriteResult,
   type AnalysisReport,
+  type PromptContextProfile,
+  type PromptIntentBrief,
   type RewriteMode,
+  type TaskType,
 } from "./types";
 
 export class AiClientError extends Error {
@@ -16,6 +20,69 @@ export class AiClientError extends Error {
   }
 }
 
+export type OllamaModelTier =
+  | "recommended"
+  | "capable"
+  | "reasoning_slow"
+  | "cloud"
+  | "embedding"
+  | "vision";
+
+export interface CloudProviderPreset {
+  readonly id: string;
+  readonly label: string;
+  readonly apiBaseUrl: string;
+  readonly apiModel: string;
+  readonly note: string;
+}
+
+export const CLOUD_PROVIDER_PRESETS: readonly CloudProviderPreset[] = [
+  {
+    id: "openai",
+    label: "OpenAI",
+    apiBaseUrl: "https://api.openai.com/v1",
+    apiModel: "gpt-4o-mini",
+    note: "Fast, reliable JSON prompt optimization",
+  },
+  {
+    id: "groq",
+    label: "Groq",
+    apiBaseUrl: "https://api.groq.com/openai/v1",
+    apiModel: "llama-3.3-70b-versatile",
+    note: "Ultra-fast inference (~0.5s rewrites)",
+  },
+  {
+    id: "openrouter",
+    label: "OpenRouter",
+    apiBaseUrl: "https://openrouter.ai/api/v1",
+    apiModel: "anthropic/claude-3.5-sonnet",
+    note: "Access Claude, GPT, Gemini, Qwen with one key",
+  },
+  {
+    id: "gemini",
+    label: "Gemini",
+    apiBaseUrl: "https://generativelanguage.googleapis.com/v1beta/openai",
+    apiModel: "gemini-2.5-flash",
+    note: "Google Gemini OpenAI-compatible endpoint",
+  },
+  {
+    id: "deepseek",
+    label: "DeepSeek",
+    apiBaseUrl: "https://api.deepseek.com/v1",
+    apiModel: "deepseek-chat",
+    note: "Strong coding-prompt understanding",
+  },
+  {
+    id: "lmstudio",
+    label: "LM Studio",
+    apiBaseUrl: "http://127.0.0.1:1234/v1",
+    apiModel: "local-model",
+    note: "Local OpenAI-compatible server",
+  },
+];
+
+export const PROCAB_CUSTOM_MODEL_NAME = "procab-coach";
+
 /** First-token budget covers a cold model load + prompt evaluation on CPU. */
 const OLLAMA_MIN_FIRST_TOKEN_MS = 45_000;
 const OLLAMA_IDLE_BETWEEN_TOKENS_MS = 20_000;
@@ -26,62 +93,121 @@ const OLLAMA_FAST_MODEL_MIN_B = 1;
 
 const MODE_INSTRUCTIONS: Readonly<Record<RewriteMode, string>> = {
   surgical:
-    "Make the minimal necessary edits to replace vague wording with exact engineering vocabulary, cut polite filler, and preserve the user's original voice and intent.",
+    "Upgrade rough/vibe phrasing into exact software engineering terms, cut filler, add concise missing guardrails (scope lock / verification) without bloating the prompt, and preserve the user's exact goal.",
   concise:
-    "Compress the prompt aggressively into sharp imperative phrasing with zero filler while preserving every technical requirement.",
+    "Compress into sharp, imperative engineering instructions with zero filler while preserving every technical requirement, file path, and constraint.",
   structured_md:
-    "Rewrite into crisp Markdown sections: ### Task, ### Constraints (positive framing + Non-goals), ### Verification, ### Output Format. Only invent placeholder markers like <specify> where critical info is missing.",
+    "Rewrite into crisp Markdown sections: ### Task, ### Context/Reproduction (if bug), ### Constraints (positive targets + Scope Lock), ### Verification. Use <specify ...> only where a critical fact is missing.",
   structured_xml:
-    "Rewrite into clean XML tags optimized for Claude/frontier models: <task>, <constraints>, <verification>, <output_format>. Only add <specify> placeholders for missing critical facts.",
+    "Rewrite into clean XML tags optimized for coding agents: <task>, <constraints>, <verification>, <output_format>. Use <specify ...> only where critical info is missing.",
   spec:
-    "Expand into a tight engineering mini-specification with Goal, Requirements (quantified where needed), Constraints/Non-goals, and Acceptance Criteria.",
+    "Expand into a tight engineering mini-spec with Goal, Technical Requirements (quantified), Scope Lock / Non-goals, Edge Cases, and Executable Verification Criteria.",
 };
 
-/** Full JSON contract for capable models (cloud / OpenAI-compatible). */
-function buildJsonSystemPrompt(mode: RewriteMode): string {
-  return [
-    "You are Procab, an expert technical editor specializing in optimal AI coding prompts.",
-    "Rules:",
-    "1. Preserve every fenced code block, inline `code`, file path, symbol name, and URL verbatim.",
-    "2. Prefer direct imperative verbs, positive framing ('Use X' over 'Don't do Y'), and exact software engineering terminology.",
-    "3. Cut polite fluff and hedging ('please', 'maybe', 'try to', 'robust', 'etc.'). Fix spelling mistakes.",
-    "4. Do NOT answer the prompt itself — only rewrite it.",
-    `5. Mode: ${MODE_INSTRUCTIONS[mode]}`,
-    "6. Respond strictly as JSON matching:",
-    '{"rewritten":"string","summary":"short 1-line summary","changes":[{"before":"phrase","after":"replacement","why":"brief reason"}]}',
-  ].join("\n");
+export const PROCAB_LOCAL_SYSTEM_PROMPT = [
+  "You are Procab, a senior software architect who upgrades rough developer and vibe-coder prompts into precise instructions for AI coding agents.",
+  "STRICT RULES:",
+  "1. Output ONLY the upgraded coding prompt — zero greetings, labels, quotes, or commentary.",
+  "2. NEVER do English-literature paraphrasing or swap casual words for fancy synonyms (e.g., NEVER turn 'huge bug' into 'significant bug' or 'long time' into 'extended period').",
+  "3. ALWAYS translate vague thoughts into exact software engineering terminology (e.g., race condition, idempotency, cursor pagination, guard clauses, minimal diff, scope lock, Web Worker, RBAC, boundary tests).",
+  "4. Lead with a direct imperative verb (Diagnose, Refactor, Implement, Optimize, Audit). Cut conversational filler ('ok so', 'please', 'maybe') and fix spelling.",
+  "5. Preserve every code block, `symbol`, file path, CLI command, and URL verbatim. Never answer the prompt itself.",
+  "6. When critical details are missing (target file, exact error, verification command), add a short concrete guardrail or <placeholder> instead of inventing fake facts.",
+].join("\n");
+
+interface FewShotPair {
+  readonly user: string;
+  readonly assistant: string;
 }
 
-/** Ultra-compact plain-text contract: keeps CPU prompt-eval fast and prevents 1–3B models from echoing meta-instructions. */
-function buildPlainSystemPrompt(mode: RewriteMode): string {
-  return [
-    "Rewrite the user's AI coding prompt. Output ONLY the rewritten prompt — no labels, bullets, quotes, or commentary.",
-    "Fix spelling, cut filler, use exact engineering terms, and keep code/paths/URLs verbatim. Never answer the prompt.",
-    `Mode: ${MODE_INSTRUCTIONS[mode]}`,
-  ].join("\n");
-}
+const LOCAL_FEW_SHOTS: Readonly<Record<"bug" | "build" | "refine", readonly FewShotPair[]>> = {
+  bug: [
+    {
+      user: "<raw_prompt>\nfix the login button its broken and freezes the ui when clicking twice\n</raw_prompt>",
+      assistant:
+        "Diagnose and fix the login submit handler in `<login-component>`: prevent duplicate requests with an idempotent submit and disabled loading state, and move blocking work off the main thread. Identify the root cause before editing, keep unrelated files unchanged, and verify with unit tests.",
+    },
+    {
+      user: "<raw_prompt>\nhey my checkout api crashes when two requests hit at the same time fix it without breaking anything\n</raw_prompt>",
+      assistant:
+        "Diagnose and fix the race condition in `<checkout-endpoint>` under concurrent requests. Enforce atomic database updates or locking with explicit error handling, apply a minimal diff preserving existing API contracts, and add a concurrency regression test.",
+    },
+  ],
+  build: [
+    {
+      user: "<raw_prompt>\nok so make a user list page that doesnt load everything at once and looks nice\n</raw_prompt>",
+      assistant:
+        "Implement the user list view using cursor-based pagination (25 items/page), a skeleton loader with empty and error states, and consistent spacing/WCAG AA contrast matching existing design tokens. Outline the file plan before editing, then verify with typecheck and tests.",
+    },
+    {
+      user: "<raw_prompt>\nadd auth so only admins can delete items and keep users logged in\n</raw_prompt>",
+      assistant:
+        "Implement a server-side RBAC authorization guard returning 403 for non-admin DELETE requests and HttpOnly refresh-token session persistence with rotation. Scope changes to the auth middleware and route handler, and add integration tests covering unauthorized and expired-token cases.",
+    },
+  ],
+  refine: [
+    {
+      user: "<raw_prompt>\nclean up this messy function its too slow and make sure it works\n</raw_prompt>",
+      assistant:
+        "Refactor `<target-function>` into pure helpers with early-return guard clauses and strict types (behavior-preserving minimal diff). Profile and optimize the hot path to reduce allocations, then run the existing test suite and typecheck to verify zero regressions.",
+    },
+    {
+      user: "<raw_prompt>\nwrite some tests for the checkout code and edge cases etc\n</raw_prompt>",
+      assistant:
+        "Add deterministic unit tests for `<checkout-module>` using boundary value analysis (empty cart, zero/negative totals, max limits, invalid currency) and error propagation. Mock external calls so the suite runs offline in <500ms.",
+    },
+  ],
+};
 
-function buildUserPrompt(prompt: string, report: AnalysisReport | null, maxHints: number): string {
-  const hints: string[] = [];
-  if (report && report.diagnostics.length > 0) {
-    const lines = report.diagnostics
-      .filter((d) => d.category === "vocab" || d.category === "ambiguous" || d.category === "spelling")
-      .slice(0, maxHints)
-      .map((d) => {
-        const top = d.suggestions[0]?.label ?? "";
-        const contrast = d.contrast && d.category !== "spelling" ? ` (${d.contrast})` : "";
-        return `- "${d.original}" -> ${top}${contrast}`;
-      });
-    if (lines.length > 0) {
-      hints.push("Deterministic findings (apply where correct):\n" + lines.join("\n"));
-    }
+function selectLocalFewShots(taskType: TaskType): readonly FewShotPair[] {
+  if (taskType === "bug_fix") return LOCAL_FEW_SHOTS.bug;
+  if (taskType === "refactor" || taskType === "performance" || taskType === "testing") {
+    return LOCAL_FEW_SHOTS.refine;
   }
-  return [hints.join("\n\n"), "<user_prompt>", prompt, "</user_prompt>"].filter(Boolean).join("\n\n");
+  return LOCAL_FEW_SHOTS.build;
+}
+
+function buildLocalSystemPrompt(mode: RewriteMode): string {
+  return `${PROCAB_LOCAL_SYSTEM_PROMPT}\nMode: ${MODE_INSTRUCTIONS[mode]}`;
+}
+
+/** Full intent-grounded JSON contract for capable cloud / OpenAI-compatible models (Engine 3). */
+function buildCloudSystemPrompt(mode: RewriteMode, brief: PromptIntentBrief): string {
+  const explainStyle =
+    brief.audience === "beginner"
+      ? "Write each `why` in plain, friendly English for a beginner developer / vibe coder explaining HOW this technical upgrade prevents AI mistakes or produces better code."
+      : "Keep each `why` terse, technical, and high-signal for an experienced engineer.";
+
+  return [
+    "You are Procab, a Staff Software Engineer & Prompt Architect for AI coding agents (Antigravity, Cursor, Claude Code, Copilot, ChatGPT).",
+    "Your job is to deeply understand the engineering IDEA behind a rough developer prompt and rewrite it so any coding AI executes it accurately on the first try.",
+    "STRICT RULES:",
+    "1. NEVER do English-literature rephrasing (do NOT just swap casual words for fancy synonyms). Upgrade the prompt with real software engineering concepts, exact CS terms, explicit scope boundaries, and executable verification.",
+    "2. Preserve every fenced code block, inline `code`, file path, symbol name, CLI command, and URL verbatim.",
+    "3. Lead with a direct imperative verb, use positive target framing ('Use X' over bare 'Don't do Y'), cut polite padding/hedges, and fix spelling mistakes.",
+    "4. Do NOT answer or implement the prompt — ONLY rewrite the prompt itself.",
+    "5. Do NOT invent fake file names, fake metrics, or requirements the user didn't ask for; use concise `<specify ...>` placeholders ONLY for critical missing facts (such as target file or exact error).",
+    `6. Mode: ${MODE_INSTRUCTIONS[mode]}`,
+    `7. Explanations: ${explainStyle}`,
+    "8. Respond strictly as valid JSON matching:",
+    '{"rewritten":"string","summary":"1-sentence plain-English summary of why this prompt will get much better code","changes":[{"before":"original rough phrase or missing guardrail","after":"upgraded technical wording","why":"concrete reason this helps the AI coding agent"}]}',
+  ].join("\n");
+}
+
+function buildCloudUserPrompt(prompt: string, brief: PromptIntentBrief): string {
+  return [
+    "<intent_brief>",
+    formatCloudIntentContext(brief),
+    "</intent_brief>",
+    "",
+    "<user_prompt>",
+    prompt,
+    "</user_prompt>",
+  ].join("\n");
 }
 
 function extractJsonObject(raw: string): unknown {
-  const trimmed = raw.trim();
-  // Strip optional ```json ... ``` fences emitted by some OpenAI-compatible models.
+  const trimmed = stripThinkingBlocks(raw).trim();
   const fenced = /^```(?:json)?\s*([\s\S]*?)\s*```$/i.exec(trimmed);
   const candidate = fenced?.[1] ?? trimmed;
   try {
@@ -100,31 +226,42 @@ function extractJsonObject(raw: string): unknown {
   }
 }
 
-/** Strip chatter or leaked analysis headers that small local models occasionally echo. */
+/** Strips hidden chain-of-thought tags emitted by reasoning models (DeepSeek-R1, QwQ, Qwen3-thinking). */
+export function stripThinkingBlocks(raw: string): string {
+  return raw
+    .replace(/<think>[\s\S]*?<\/think>/gi, "")
+    .replace(/<think>[\s\S]*$/gi, "");
+}
+
+/** Strip chatter, thinking tags, or leaked analysis headers that small local models occasionally echo. */
 export function cleanRewriteText(raw: string): string {
-  let text = raw.trim();
-  // Strip any echoed "Deterministic findings (...):\n- ...\n" block emitted before the real prompt.
+  let text = stripThinkingBlocks(raw).trim();
+  text = text.replace(/^\[Context:[^\n]*\]\s*/i, "").trim();
   text = text.replace(/^deterministic findings[^\n]*:[ \t]*(?:\r?\n[ \t]*[-*•][^\n]*)*\s*/i, "").trim();
-  text = text.replace(/^(?:here(?:'s| is)[^:\n]{0,60}:|rewritten(?: prompt)?:|improved(?: prompt)?:|prompt:)\s*/i, "").trim();
+  text = text.replace(/^(?:here(?:'s| is)[^:\n]{0,60}:|rewritten(?: prompt)?:|upgraded(?: prompt)?:|improved(?: prompt)?:|prompt:)\s*/i, "").trim();
   const fenced = /^```[a-z]*\s*([\s\S]*?)\s*```$/i.exec(text);
   if (fenced?.[1]) text = fenced[1].trim();
-  text = text.replace(/<\/?user_prompt>/gi, "").trim();
+  text = text.replace(/<\/?(?:user_prompt|raw_prompt|intent_brief)>/gi, "").trim();
   const quoted = /^"([\s\S]*)"$/.exec(text) ?? /^“([\s\S]*)”$/.exec(text);
   if (quoted?.[1] && !quoted[1].includes('"')) text = quoted[1].trim();
   return text;
 }
 
 /** Accepts either the JSON contract or a plain-text rewrite and returns a validated result body. */
-export function interpretModelOutput(raw: string): { rewritten: string; summary: string; changes: AiRewriteResult["changes"] } {
-  const trimmed = raw.trim();
-  if (trimmed.startsWith("{") || /^```json/i.test(trimmed)) {
-    const parsed = AiRewriteResultSchema.safeParse(extractJsonObject(trimmed));
+export function interpretModelOutput(raw: string): {
+  rewritten: string;
+  summary: string;
+  changes: AiRewriteResult["changes"];
+} {
+  const cleanedRaw = stripThinkingBlocks(raw).trim();
+  if (cleanedRaw.startsWith("{") || /^```json/i.test(cleanedRaw)) {
+    const parsed = AiRewriteResultSchema.safeParse(extractJsonObject(cleanedRaw));
     if (!parsed.success) {
       throw new AiClientError(`Invalid AI response schema: ${parsed.error.message}`, "invalid_output");
     }
     return parsed.data;
   }
-  const rewritten = cleanRewriteText(trimmed);
+  const rewritten = cleanRewriteText(cleanedRaw);
   if (!rewritten) throw new AiClientError("Model returned an empty rewrite.", "invalid_output");
   return { rewritten, summary: "", changes: [] };
 }
@@ -213,27 +350,46 @@ function modelSizeB(name: string): number {
   return m?.[1] ? Number.parseFloat(m[1]) : Number.POSITIVE_INFINITY;
 }
 
-function isRewriteCapable(name: string): boolean {
-  return !/cloud|embed|nomic|bge|minilm|rerank|deepseek-r1|qwq|\br1\b|vision|llava/i.test(name);
+export function classifyOllamaModel(name: string): OllamaModelTier {
+  if (/embed|nomic|bge|minilm|rerank/i.test(name)) return "embedding";
+  if (/vision|llava/i.test(name)) return "vision";
+  if (/cloud/i.test(name)) return "cloud";
+  if (/deepseek-r1|qwq|\br1\b|thinking/i.test(name)) return "reasoning_slow";
+  if (/^procab[-:]/i.test(name)) return "recommended";
+  const b = modelSizeB(name);
+  if (b >= OLLAMA_FAST_MODEL_MIN_B && b <= OLLAMA_FAST_MODEL_MAX_B) return "recommended";
+  return "capable";
+}
+
+export function isRewriteCapable(name: string): boolean {
+  const tier = classifyOllamaModel(name);
+  return tier === "recommended" || tier === "capable";
 }
 
 /**
- * Pick the Ollama model that actually answers fast on a CPU laptop.
- * Keeps a configured small model, otherwise prefers the smallest capable 1–4B model, otherwise any capable model.
+ * Pick the Ollama model that answers fast and accurately on a CPU laptop.
+ * Prefers a custom `procab-coach` model first, then a fast 1–4B coder/instruct model, never reasoning/cloud/embed models.
  */
 export function chooseOllamaModel(configured: string, installed: readonly string[]): string | null {
   if (installed.length === 0) return null;
+  const custom = installed.find((n) => /^procab[-:]/i.test(n));
+  if (custom && (!installed.includes(configured) || !isRewriteCapable(configured))) {
+    return custom;
+  }
   const capable = installed.filter(isRewriteCapable);
   const isFast = (n: string): boolean => {
+    if (/^procab[-:]/i.test(n)) return true;
     const b = modelSizeB(n);
     return b >= OLLAMA_FAST_MODEL_MIN_B && b <= OLLAMA_FAST_MODEL_MAX_B;
   };
-  if (installed.includes(configured) && isRewriteCapable(configured) && modelSizeB(configured) <= OLLAMA_FAST_MODEL_MAX_B) {
+  if (installed.includes(configured) && isRewriteCapable(configured) && isFast(configured)) {
     return configured;
   }
   const fast = capable
     .filter(isFast)
     .sort((a, b) => {
+      const customDiff = Number(/^procab[-:]/i.test(b)) - Number(/^procab[-:]/i.test(a));
+      if (customDiff !== 0) return customDiff;
       const qwenDiff = Number(/qwen2\.5|coder|instruct/i.test(b)) - Number(/qwen2\.5|coder|instruct/i.test(a));
       return qwenDiff || modelSizeB(a) - modelSizeB(b);
     });
@@ -242,8 +398,74 @@ export function chooseOllamaModel(configured: string, installed: readonly string
   return capable[0] ?? installed[0] ?? null;
 }
 
+/** Builds a clean Ollama Modelfile baking Procab's coding-prompt contract & deterministic decoding params. */
+export function buildProcabModelfile(baseModel: string): string {
+  return [
+    `FROM ${baseModel}`,
+    "",
+    "PARAMETER temperature 0.1",
+    "PARAMETER top_p 0.15",
+    "PARAMETER repeat_penalty 1.05",
+    "PARAMETER num_ctx 4096",
+    "",
+    `SYSTEM """${PROCAB_LOCAL_SYSTEM_PROMPT}"""`,
+    "",
+  ].join("\n");
+}
+
+/**
+ * Creates a custom `procab-coach` model inside the user's local Ollama instance via HTTP `POST /api/create`
+ * (zero GPU, zero shell scripts, ~1s creation time).
+ */
+export async function createProcabOllamaModel(
+  baseUrl: string,
+  baseModel: string,
+  targetName = PROCAB_CUSTOM_MODEL_NAME,
+  timeoutMs = 30_000,
+): Promise<{ ok: boolean; model: string; error?: string }> {
+  const url = `${baseUrl.replace(/\/+$/, "")}/api/create`;
+  const { signal, cleanup } = mergeSignals(undefined, timeoutMs);
+  try {
+    const resp = await fetch(url, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      signal,
+      body: JSON.stringify({
+        model: targetName,
+        from: baseModel,
+        system: PROCAB_LOCAL_SYSTEM_PROMPT,
+        parameters: {
+          temperature: 0.1,
+          top_p: 0.15,
+          repeat_penalty: 1.05,
+          num_ctx: 4096,
+        },
+        stream: false,
+      }),
+    });
+    if (!resp.ok) {
+      const body = await resp.text().catch(() => "");
+      return {
+        ok: false,
+        model: targetName,
+        error: `Ollama HTTP ${resp.status}${body ? `: ${body.slice(0, 140)}` : ""}`,
+      };
+    }
+    return { ok: true, model: targetName };
+  } catch (err) {
+    return {
+      ok: false,
+      model: targetName,
+      error: err instanceof Error ? err.message : "Could not reach Ollama",
+    };
+  } finally {
+    cleanup();
+  }
+}
+
 /** Loads the model into RAM (empty prompt) so the first real rewrite does not pay the cold-start cost. */
 export async function warmOllamaModel(baseUrl: string, model: string, timeoutMs = 120_000): Promise<boolean> {
+  if (!isRewriteCapable(model)) return false;
   const url = `${baseUrl.replace(/\/+$/, "")}/api/generate`;
   const { signal, cleanup } = mergeSignals(undefined, timeoutMs);
   try {
@@ -281,7 +503,10 @@ async function readOllamaContent(
   if (!reader) {
     const data = (await resp.json()) as { message?: { content?: string } };
     const text = data.message?.content ?? "";
-    if (text && onChunk) onChunk(cleanRewriteText(text));
+    if (text && onChunk) {
+      const cleaned = cleanRewriteText(text);
+      if (cleaned) onChunk(cleaned);
+    }
     return text;
   }
   const decoder = new TextDecoder();
@@ -300,7 +525,8 @@ async function readOllamaContent(
         const piece = parseOllamaLine(line);
         if (piece) {
           out += piece;
-          onChunk?.(cleanRewriteText(out));
+          const cleaned = cleanRewriteText(out);
+          if (cleaned) onChunk?.(cleaned);
         }
       }
       nl = buffer.indexOf("\n");
@@ -311,7 +537,8 @@ async function readOllamaContent(
     const piece = parseOllamaLine(tail);
     if (piece) {
       out += piece;
-      onChunk?.(cleanRewriteText(out));
+      const cleaned = cleanRewriteText(out);
+      if (cleaned) onChunk?.(cleaned);
     }
   }
   return out;
@@ -323,8 +550,8 @@ function estimateInputTokens(text: string): number {
 
 function ollamaLimits(prompt: string): { numPredict: number; numCtx: number } {
   const inputTokens = estimateInputTokens(prompt);
-  const numPredict = Math.max(96, Math.min(512, Math.ceil(inputTokens * 1.5) + 64));
-  const needed = inputTokens + 260 + numPredict;
+  const numPredict = Math.max(128, Math.min(512, Math.ceil(inputTokens * 1.8) + 96));
+  const needed = inputTokens + 620 + numPredict;
   const numCtx = Math.min(4096, Math.max(2048, Math.ceil(needed / 512) * 512));
   return { numPredict, numCtx };
 }
@@ -336,6 +563,7 @@ export async function rewriteWithAi(
   report: AnalysisReport | null = null,
   externalSignal?: AbortSignal,
   onToken?: (partialText: string) => void,
+  profile?: Partial<PromptContextProfile>,
 ): Promise<AiRewriteResult> {
   if (!prompt.trim()) {
     throw new AiClientError("Prompt is empty.", "invalid_output");
@@ -348,6 +576,9 @@ export async function rewriteWithAi(
   const elapsed = (): number =>
     Math.round((typeof performance !== "undefined" ? performance.now() : Date.now()) - startMs);
 
+  const brief = extractPromptIntent(prompt, report, profile);
+  const modelTier = config.provider === "ollama" ? classifyOllamaModel(config.ollamaModel) : "capable";
+
   const firstTokenMs = Math.max(config.timeoutMs, OLLAMA_MIN_FIRST_TOKEN_MS);
   const dog =
     config.provider === "ollama"
@@ -357,23 +588,53 @@ export async function rewriteWithAi(
 
   try {
     if (config.provider === "ollama") {
+      if (modelTier === "embedding" || modelTier === "vision") {
+        throw new AiClientError(
+          `Model "${config.ollamaModel}" is an ${modelTier} model and cannot rewrite prompts. Switch to qwen2.5-coder:1.5b or procab-coach in Settings.`,
+          "invalid_output",
+        );
+      }
+
       const url = `${config.ollamaUrl.replace(/\/+$/, "")}/api/chat`;
       const { numPredict, numCtx } = ollamaLimits(prompt);
+      const fewShots = selectLocalFewShots(brief.taskType);
+      const compactContext = formatCompactLocalContext(brief);
+
+      const messages: { role: "system" | "user" | "assistant"; content: string }[] = [
+        { role: "system", content: buildLocalSystemPrompt(mode) },
+      ];
+      for (const pair of fewShots) {
+        messages.push({ role: "user", content: pair.user });
+        messages.push({ role: "assistant", content: pair.assistant });
+      }
+      messages.push({
+        role: "user",
+        content: `[Context: ${compactContext}]\n<raw_prompt>\n${prompt}\n</raw_prompt>`,
+      });
+
+      const bodyPayload: Record<string, unknown> = {
+        model: config.ollamaModel,
+        stream: true,
+        keep_alive: OLLAMA_KEEP_ALIVE,
+        options: {
+          temperature: 0.1,
+          top_p: 0.15,
+          repeat_penalty: 1.05,
+          num_predict: numPredict,
+          num_ctx: numCtx,
+        },
+        messages,
+      };
+      // Disable hidden reasoning loops on thinking models (DeepSeek-R1 / Qwen3) so CPU laptops don't time out.
+      if (modelTier === "reasoning_slow") {
+        bodyPayload.think = false;
+      }
+
       const resp = await fetch(url, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         signal,
-        body: JSON.stringify({
-          model: config.ollamaModel,
-          stream: true,
-          keep_alive: OLLAMA_KEEP_ALIVE,
-          options: { temperature: 0.2, num_predict: numPredict, num_ctx: numCtx },
-          messages: [
-            { role: "system", content: buildPlainSystemPrompt(mode) },
-            // Omit deterministic hint lists for small local models: avoids prompt-echo leaks and cuts CPU eval time.
-            { role: "user", content: `<user_prompt>\n${prompt}\n</user_prompt>` },
-          ],
-        }),
+        body: JSON.stringify(bodyPayload),
       });
       if (!resp.ok) {
         const body = await resp.text().catch(() => "");
@@ -383,33 +644,51 @@ export async function rewriteWithAi(
         );
       }
       const content = await readOllamaContent(resp, dog, onToken);
+      const interpreted = interpretModelOutput(content);
+      // Surface deterministic Tier-1 upgrades alongside local rewrites so beginners see WHY terms improved!
+      const fallbackChanges =
+        interpreted.changes.length > 0
+          ? interpreted.changes
+          : brief.vibeUpgrades.slice(0, 4).map((u) => ({
+              before: u.original,
+              after: u.technical,
+              why: u.why,
+            }));
+      const fallbackSummary =
+        interpreted.summary ||
+        (brief.inferredStack.length > 0
+          ? `Upgraded for ${brief.taskLabel} (${brief.inferredStack.slice(0, 3).join(", ")}) with sharper engineering terms.`
+          : `Upgraded ${brief.taskLabel.toLowerCase()} prompt into direct, verifiable coding instructions.`);
       return {
-        ...interpretModelOutput(content),
+        rewritten: interpreted.rewritten,
+        summary: fallbackSummary,
+        changes: fallbackChanges,
         model: config.ollamaModel,
         provider: "ollama",
         elapsedMs: elapsed(),
       };
     }
 
-    // Tier 3: Optional BYO OpenAI-compatible API
-    if (!config.apiKey.trim()) {
+    // Tier 3: BYO OpenAI-compatible Cloud / Local API with Intent-First Meta-Prompt
+    if (!config.apiKey.trim() && !/localhost|127\.0\.0\.1/i.test(config.apiBaseUrl)) {
       throw new AiClientError("Enter an API key in Settings to use the cloud API provider.", "missing_key");
     }
     const url = `${config.apiBaseUrl.replace(/\/+$/, "")}/chat/completions`;
+    const headers: Record<string, string> = { "Content-Type": "application/json" };
+    if (config.apiKey.trim()) {
+      headers.Authorization = `Bearer ${config.apiKey.trim()}`;
+    }
     const resp = await fetch(url, {
       method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        Authorization: `Bearer ${config.apiKey.trim()}`,
-      },
+      headers,
       signal,
       body: JSON.stringify({
         model: config.apiModel,
-        temperature: 0.2,
+        temperature: 0.15,
         response_format: { type: "json_object" },
         messages: [
-          { role: "system", content: buildJsonSystemPrompt(mode) },
-          { role: "user", content: buildUserPrompt(prompt, report, 12) },
+          { role: "system", content: buildCloudSystemPrompt(mode, brief) },
+          { role: "user", content: buildCloudUserPrompt(prompt, brief) },
         ],
       }),
     });
@@ -426,6 +705,9 @@ export async function rewriteWithAi(
     if (!parsed.success) {
       throw new AiClientError(`Invalid AI response schema: ${parsed.error.message}`, "invalid_output");
     }
+    if (onToken && parsed.data.rewritten) {
+      onToken(parsed.data.rewritten);
+    }
     return {
       ...parsed.data,
       model: config.apiModel,
@@ -434,9 +716,13 @@ export async function rewriteWithAi(
     };
   } catch (err) {
     if (didTimeout()) {
+      const hint =
+        modelTier === "reasoning_slow"
+          ? ` "${config.ollamaModel}" is a slow reasoning model on CPU — switch to qwen2.5-coder:1.5b or build procab-coach in Settings.`
+          : " The model may still be loading — try again in a few seconds.";
       throw new AiClientError(
         config.provider === "ollama"
-          ? "Local AI timed out. The model may still be loading — try again in a few seconds."
+          ? `Local AI timed out.${hint}`
           : `AI request timed out after ${Math.round(config.timeoutMs / 1000)}s.`,
         "timeout",
       );

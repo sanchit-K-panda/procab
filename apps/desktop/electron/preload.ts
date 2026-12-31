@@ -6,6 +6,7 @@ import type {
   HistoryItem,
   NewPromptTemplateInput,
   NewVocabEntryInput,
+  PromptContextProfile,
   PromptTemplate,
   RewriteMode,
   StoreStats,
@@ -64,10 +65,12 @@ export interface ProcabDesktopApi {
   getAiConfig: () => Promise<AiConfig>;
   setAiConfig: (config: AiConfig) => Promise<AiConfig>;
   ollamaStatus: (baseUrl?: string) => Promise<{ online: boolean; models: string[]; error?: string }>;
+  createLocalModel: (payload: { baseUrl?: string; baseModel: string }) => Promise<{ ok: boolean; model: string; error?: string }>;
   aiRewrite: (payload: {
     prompt: string;
     mode: RewriteMode;
     report: AnalysisReport | null;
+    profile?: Partial<PromptContextProfile>;
   }) => Promise<AiRewriteResult>;
   cancelAiRewrite: () => Promise<void>;
   copyAndHide: (text: string) => Promise<void>;
@@ -124,6 +127,7 @@ const api: ProcabDesktopApi = {
   getAiConfig: () => ipcRenderer.invoke("procab:ai:getConfig"),
   setAiConfig: (config) => ipcRenderer.invoke("procab:ai:setConfig", config),
   ollamaStatus: (baseUrl) => ipcRenderer.invoke("procab:ai:ollamaStatus", baseUrl),
+  createLocalModel: (payload) => ipcRenderer.invoke("procab:ai:createLocalModel", payload),
   aiRewrite: (payload) => ipcRenderer.invoke("procab:ai:rewrite", payload),
   cancelAiRewrite: () => ipcRenderer.invoke("procab:ai:cancel"),
   copyAndHide: (text) => ipcRenderer.invoke("procab:window:copyAndHide", text),

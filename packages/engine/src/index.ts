@@ -13,6 +13,7 @@ export type {
   AiRewriteResult,
   AnalysisReport,
   AnalyzeOptions,
+  AudienceLevel,
   DiagnosticCategory,
   DiagnosticSeverity,
   DocCheck,
@@ -20,14 +21,25 @@ export type {
   DomainScore,
   HistoryItem,
   NewVocabEntryInput,
+  PromptContextProfile,
   PromptDiagnostic,
+  PromptIntentBrief,
+  PromptIntentUpgrade,
   RewriteMode,
   ScoreBreakdown,
   StoreStats,
   SuggestionOption,
+  TargetAgent,
   TaskType,
   VocabEntry,
 } from "./types";
+
+export {
+  DEFAULT_CONTEXT_PROFILE,
+  extractPromptIntent,
+  formatCloudIntentContext,
+  formatCompactLocalContext,
+} from "./intent";
 
 export {
   analyzePrompt,
@@ -40,7 +52,23 @@ export {
 export { runInlineLintRules } from "./lintRules";
 export { blankMaskedRanges, findMaskedRanges, isOverlappingMasked, tokenizeUnmasked } from "./mask";
 export { cleanReplacementTerm, lightStem, matchCase, normalizePhrase, normalizeToken, similarityRatio, slugify } from "./stem";
-export { AiClientError, chooseOllamaModel, cleanRewriteText, listOllamaModels, rewriteWithAi, warmOllamaModel } from "./ollama";
+export {
+  AiClientError,
+  buildProcabModelfile,
+  chooseOllamaModel,
+  classifyOllamaModel,
+  cleanRewriteText,
+  CLOUD_PROVIDER_PRESETS,
+  createProcabOllamaModel,
+  isRewriteCapable,
+  listOllamaModels,
+  PROCAB_CUSTOM_MODEL_NAME,
+  PROCAB_LOCAL_SYSTEM_PROMPT,
+  rewriteWithAi,
+  stripThinkingBlocks,
+  warmOllamaModel,
+} from "./ollama";
+export type { CloudProviderPreset, OllamaModelTier } from "./ollama";
 export { buildSpellingDiagnostics, collectVocabWords, createSpellChecker, editDistance, rankSuggestions } from "./spell";
 export type { SpellChecker } from "./spell";
 export {

@@ -1,5 +1,6 @@
 import {
   AiConfigSchema,
+  createProcabOllamaModel,
   listOllamaModels,
   makeTemplateId,
   PromptTemplateSchema,
@@ -14,6 +15,7 @@ import {
   type HistoryItem,
   type NewPromptTemplateInput,
   type NewVocabEntryInput,
+  type PromptContextProfile,
   type PromptTemplate,
   type RewriteMode,
   type StoreStats,
@@ -163,6 +165,11 @@ export const procabBackend = {
     return listOllamaModels("/ollama");
   },
 
+  async createLocalModel(baseUrl: string, baseModel: string): Promise<{ ok: boolean; model: string; error?: string }> {
+    if (window.procabApi) return window.procabApi.createLocalModel({ baseUrl, baseModel });
+    return createProcabOllamaModel("/ollama", baseModel);
+  },
+
   async aiRewrite(
     prompt: string,
     mode: RewriteMode,
@@ -170,18 +177,19 @@ export const procabBackend = {
     config: AiConfig,
     signal?: AbortSignal,
     onToken?: (partialText: string) => void,
+    profile?: Partial<PromptContextProfile>,
   ): Promise<AiRewriteResult> {
     if (window.procabApi) {
       const unsub = onToken ? window.procabApi.onAiStream(onToken) : null;
       try {
-        return await window.procabApi.aiRewrite({ prompt, mode, report });
+        return await window.procabApi.aiRewrite({ prompt, mode, report, profile });
       } finally {
         unsub?.();
       }
     }
     const browserConfig =
       config.provider === "ollama" ? { ...config, ollamaUrl: `${window.location.origin}/ollama` } : config;
-    return rewriteWithAi(prompt, mode, browserConfig, report, signal, onToken);
+    return rewriteWithAi(prompt, mode, browserConfig, report, signal, onToken, profile);
   },
 
   async cancelAiRewrite(): Promise<void> {

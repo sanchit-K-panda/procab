@@ -4,6 +4,8 @@ import {
   analyzePrompt,
   chooseOllamaModel,
   collectVocabWords,
+  DEFAULT_CONTEXT_PROFILE,
+  isRewriteCapable,
   NewVocabEntryInputSchema,
   SEED_TEMPLATES,
   SEED_VOCAB,
@@ -15,6 +17,7 @@ import {
   type HistoryItem,
   type NewPromptTemplateInput,
   type NewVocabEntryInput,
+  type PromptContextProfile,
   type PromptDiagnostic,
   type PromptTemplate,
   type RewriteMode,
@@ -22,6 +25,7 @@ import {
   type VocabEntry,
 } from "@procab/engine";
 import { DEFAULT_OVERLAY_HOTKEY, procabBackend, type OverlayConfig, type WatcherHealth } from "@/lib/storage";
+import { formatOverlayError } from "@/lib/overlayHelpers";
 import { addCustomSpellWords, getSpellChecker, loadSpellChecker, subscribeSpell } from "@/lib/spell";
 
 export type ActiveTab = "editor" | "dictionary" | "history" | "playbook";
@@ -87,9 +91,11 @@ interface ProcabState {
   watcherHealth: WatcherHealth;
   // AI (Tier 2/3)
   aiConfig: AiConfig;
+  contextProfile: PromptContextProfile;
   ollamaOnline: boolean;
   ollamaModels: string[];
   aiLoading: boolean;
+  aiStreamText: string;
   aiError: string | null;
   aiResult: AiRewriteResult | null;
   aiMode: RewriteMode;
@@ -112,10 +118,13 @@ interface ProcabState {
   restartWatcher: () => Promise<void>;
   resetOverlayPosition: () => Promise<void>;
   setAiMode: (mode: RewriteMode) => void;
+  setContextProfile: (patch: Partial<PromptContextProfile>) => void;
   setDiffOpen: (open: boolean) => void;
   runAiRewrite: (mode?: RewriteMode) => Promise<void>;
+  cancelAiRewrite: () => void;
   acceptAiRewrite: () => void;
   refreshOllama: (url?: string) => Promise<void>;
+  createLocalCoachModel: (baseUrl: string, baseModel: string) => Promise<boolean>;
   saveAiConfig: (cfg: AiConfig) => Promise<void>;
   addUserEntry: (input: NewVocabEntryInput) => Promise<VocabEntry>;
   deleteUserEntry: (id: string) => Promise<void>;
@@ -138,8 +147,24 @@ const initialDraft = (() => {
   }
 })();
 
+const initialProfile: PromptContextProfile = (() => {
+  try {
+    const raw = localStorage.getItem("procab_v2_context_profile");
+    if (!raw) return DEFAULT_CONTEXT_PROFILE;
+    const parsed = JSON.parse(raw) as Partial<PromptContextProfile>;
+    return {
+      stack: typeof parsed.stack === "string" ? parsed.stack : "",
+      targetAgent: parsed.targetAgent ?? "auto",
+      audience: parsed.audience === "pro" ? "pro" : "beginner",
+    };
+  } catch {
+    return DEFAULT_CONTEXT_PROFILE;
+  }
+})();
+
 let toastTimer: ReturnType<typeof setTimeout> | null = null;
 let spellIdleTimer: ReturnType<typeof setTimeout> | null = null;
+let activeStudioAbort: AbortController | null = null;
 let spellUnsubscribed = false;
 
 function runAnalysis(
@@ -198,9 +223,11 @@ export const useProcabStore = create<ProcabState>((set, get) => ({
   watcherHealth: { status: "idle", restartCount: 0, lastError: null, lastReadyAt: null },
 
   aiConfig: AiConfigSchema.parse({}),
+  contextProfile: initialProfile,
   ollamaOnline: false,
   ollamaModels: [],
   aiLoading: false,
+  aiStreamText: "",
   aiError: null,
   aiResult: null,
   aiMode: "surgical",
@@ -347,25 +374,70 @@ export const useProcabStore = create<ProcabState>((set, get) => ({
   },
 
   setAiMode: (aiMode) => set({ aiMode }),
-  setDiffOpen: (diffOpen) => set({ diffOpen }),
+
+  setContextProfile(patch) {
+    const next: PromptContextProfile = { ...get().contextProfile, ...patch };
+    set({ contextProfile: next });
+    try {
+      localStorage.setItem("procab_v2_context_profile", JSON.stringify(next));
+    } catch {
+      // ignore storage errors
+    }
+  },
+
+  setDiffOpen: (diffOpen) => {
+    if (!diffOpen) {
+      activeStudioAbort?.abort();
+      activeStudioAbort = null;
+      void procabBackend.cancelAiRewrite();
+    }
+    set({ diffOpen, ...(diffOpen ? {} : { aiLoading: false }) });
+  },
+
+  cancelAiRewrite() {
+    activeStudioAbort?.abort();
+    activeStudioAbort = null;
+    void procabBackend.cancelAiRewrite();
+    set({ aiLoading: false, aiError: "AI rewrite cancelled." });
+  },
 
   async runAiRewrite(mode) {
     const selectedMode = mode ?? get().aiMode;
-    const { prompt, report, aiConfig } = get();
+    const { prompt, report, aiConfig, contextProfile } = get();
     if (!prompt.trim()) {
       get().notify("Type a prompt first");
       return;
     }
-    set({ aiLoading: true, aiError: null, aiMode: selectedMode, diffOpen: true });
+    activeStudioAbort?.abort();
+    const controller = new AbortController();
+    activeStudioAbort = controller;
+    set({ aiLoading: true, aiStreamText: "", aiError: null, aiResult: null, aiMode: selectedMode, diffOpen: true });
     try {
-      const result = await procabBackend.aiRewrite(prompt, selectedMode, report, aiConfig);
-      set({ aiResult: result, aiLoading: false });
+      const result = await procabBackend.aiRewrite(
+        prompt,
+        selectedMode,
+        report,
+        aiConfig,
+        controller.signal,
+        (partial) => {
+          if (!controller.signal.aborted && partial) {
+            set({ aiStreamText: partial });
+          }
+        },
+        contextProfile,
+      );
+      if (controller.signal.aborted) return;
+      set({ aiResult: result, aiLoading: false, aiStreamText: "" });
       void get().saveSnapshot(result.rewritten);
     } catch (err) {
+      if (controller.signal.aborted) return;
       set({
         aiLoading: false,
-        aiError: err instanceof Error ? err.message : "AI rewrite failed.",
+        aiStreamText: "",
+        aiError: formatOverlayError(err),
       });
+    } finally {
+      if (activeStudioAbort === controller) activeStudioAbort = null;
     }
   },
 
@@ -383,19 +455,41 @@ export const useProcabStore = create<ProcabState>((set, get) => ({
     set({ ollamaOnline: status.online, ollamaModels: status.models });
     if (status.online && status.models.length > 0) {
       const current = get().aiConfig;
-      const preferred = chooseOllamaModel(current.ollamaModel, status.models);
-      if (preferred && preferred !== current.ollamaModel) {
-        const updated = { ...current, ollamaModel: preferred };
-        set({ aiConfig: updated });
-        void procabBackend.setAiConfig(updated).catch(() => undefined);
+      // Auto-upgrade when the saved model is missing or incompatible (e.g., slow reasoning model deepseek-r1).
+      if (
+        current.provider === "ollama" &&
+        current.ollamaUrl === target &&
+        (!status.models.includes(current.ollamaModel) || !isRewriteCapable(current.ollamaModel))
+      ) {
+        const preferred = chooseOllamaModel(current.ollamaModel, status.models);
+        if (preferred && preferred !== current.ollamaModel) {
+          const updated = { ...current, ollamaModel: preferred };
+          set({ aiConfig: updated });
+          void procabBackend.setAiConfig(updated).catch(() => undefined);
+        }
       }
     }
+  },
+
+  async createLocalCoachModel(baseUrl, baseModel) {
+    const res = await procabBackend.createLocalModel(baseUrl, baseModel);
+    if (!res.ok) {
+      get().notify(res.error || "Could not create procab-coach model");
+      return false;
+    }
+    const updated = { ...get().aiConfig, provider: "ollama" as const, ollamaUrl: baseUrl, ollamaModel: res.model };
+    set({ aiConfig: updated });
+    await get().refreshOllama(baseUrl);
+    get().notify(`Created & selected "${res.model}"!`);
+    return true;
   },
 
   async saveAiConfig(cfg) {
     const saved = await procabBackend.setAiConfig(cfg);
     set({ aiConfig: saved });
-    void get().refreshOllama(saved.ollamaUrl);
+    if (saved.provider === "ollama") {
+      void get().refreshOllama(saved.ollamaUrl);
+    }
     get().notify("Saved AI settings");
   },
 

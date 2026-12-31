@@ -14,6 +14,7 @@ interface RegexRule {
   readonly onlySentenceStart?: boolean;
   readonly skipIfFollowedByNumber?: boolean;
   readonly skipIfContainsInstead?: boolean;
+  readonly skipIfHasRepro?: boolean;
   readonly deleteCleanupSpace?: boolean;
 }
 
@@ -292,9 +293,80 @@ const AMBIGUOUS_RULES: readonly RegexRule[] = [
     contrast: "One concrete checklist beats ten aspirational adjectives.",
     score: 83,
   },
+  {
+    ruleId: "vibe-subjective-ui",
+    pattern: /\b(?:make (?:it|the ui|the page|the app) look (?:better|nice|good|pretty|cooler)|improve the (?:ui|design|look)|fix the (?:ui|design|styling))\b/gi,
+    category: "ambiguous",
+    severity: "warning",
+    title: "Vague UI ask (AI will guess random styles)",
+    message: "Why AI struggles: 'look better' gives zero design criteria, so it invents clashing colors or breaks layout. Name concrete visual targets (spacing, contrast, alignment, states).",
+    suggestions: [
+      replaceOpt(
+        "Observable UI targets",
+        "refine layout hierarchy, spacing rhythm, WCAG AA contrast, and hover/focus/error states without changing the color palette",
+      ),
+      hintOpt("Pin 1 reference", "Name the exact component, spacing/alignment bug, or screenshot issue to fix."),
+    ],
+    contrast: "Tell the AI what visual defect to fix + what existing tokens/palette to preserve.",
+    score: 87,
+  },
+  {
+    ruleId: "vibe-unverified-done",
+    pattern: /\b(?:make sure (?:it|everything) works?(?: well| nicely| properly)?|check if it works|test it properly)\b/gi,
+    category: "ambiguous",
+    severity: "warning",
+    title: "No executable proof of 'done'",
+    message: "Why AI struggles: coding agents often claim 'Done!' even when code fails to compile. Ask for a concrete command or test output as proof.",
+    suggestions: [
+      replaceOpt("Require test + typecheck proof", "run the test suite and typecheck and verify zero errors"),
+      replaceOpt("Add regression test", "add a regression test for this case and run tests to prove it passes"),
+    ],
+    contrast: "'Run vitest & tsc' forces real verification instead of optimistic guessing.",
+    score: 86,
+  },
+  {
+    ruleId: "vibe-no-break",
+    pattern: /\b(?:without breaking (?:anything|other stuff|existing stuff)|don't break anything)\b/gi,
+    category: "ambiguous",
+    severity: "info",
+    title: "Vague safety ask -> Scope Lock",
+    message: "Why AI struggles: 'don't break anything' is too broad to enforce. Name what must stay unchanged (public API, unrelated files) and require existing tests to pass.",
+    suggestions: [
+      replaceOpt("Scope lock + tests", "with a minimal diff preserving existing public interfaces and passing all existing tests"),
+    ],
+    contrast: "Concrete boundaries prevent AI agents from silently refactoring unrelated files.",
+    score: 79,
+  },
 ];
 
 const STRUCTURE_RULES: readonly RegexRule[] = [
+  {
+    ruleId: "vibe-symptomless-bug",
+    pattern: /\b(?:it(?:'?s| is) broken|doesn'?t work|does not work|isn'?t working|is not working|not working|keeps crashing|stopped working)\b/gi,
+    category: "structure",
+    severity: "warning",
+    title: "Bug report missing Expected vs Actual",
+    message: "Why AI struggles: without the exact error or Expected vs Actual behavior, the AI guesses a band-aid fix (or hides errors in try/catch). Add the error message + repro steps.",
+    suggestions: [
+      hintOpt("Add Repro + Error", "Include: exact error/log, Expected behavior, Actual behavior, and ask for root cause first."),
+    ],
+    contrast: "Root-cause-first bug prompts cut debugging loops by 3x.",
+    score: 89,
+    skipIfHasRepro: true,
+  },
+  {
+    ruleId: "vibe-mega-rewrite",
+    pattern: /\b(?:rewrite everything|redo the whole|fix all the bugs|build the (?:whole|entire) app)\b/gi,
+    category: "structure",
+    severity: "warning",
+    title: "High-risk mega-ask (Doom Loop trigger)",
+    message: "Why AI struggles: huge all-at-once requests cause context drift, half-finished files, and broken imports. Slice into 1 thin vertical feature and require a plan first.",
+    suggestions: [
+      hintOpt("Slice + Plan-First", "Pick 1 concrete feature/bug, list allowed files, and ask for a step-by-step plan before code edits."),
+    ],
+    contrast: "One scoped slice at a time ships clean code; mega-prompts create AI doom loops.",
+    score: 91,
+  },
   {
     ruleId: "struct-negative-only",
     pattern: /\b(?:don't|do not|never|avoid)\s+(?:use|write|add|make|do|return|create|put)\s+[^.!?\n,;]{3,48}/gi,
@@ -363,15 +435,23 @@ function isFollowedByQuantifier(text: string, end: number): boolean {
   return /\b\d+\s*(?:ms|s|sec|seconds|kb|mb|gb|req\/s|rps|fps|x|%)\b|<|<=|under\s+\d+/.test(tail);
 }
 
+function hasReproContext(text: string): boolean {
+  return /\b(?:expected\s*:|actual\s*:|stack trace|traceback|repro(?:duction)?\s*:|typeerror|referenceerror|syntaxerror|error\s*:)/i.test(
+    text,
+  );
+}
+
 export function runInlineLintRules(
   text: string,
   masked: readonly TextRange[],
   _maxRunonWords = 38,
 ): PromptDiagnostic[] {
   const diagnostics: PromptDiagnostic[] = [];
+  const reproPresent = hasReproContext(text);
   let counter = 0;
 
   for (const rule of ALL_RULES) {
+    if (rule.skipIfHasRepro && reproPresent) continue;
     rule.pattern.lastIndex = 0;
     let match: RegExpExecArray | null;
     while ((match = rule.pattern.exec(text)) !== null) {

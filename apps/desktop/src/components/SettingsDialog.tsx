@@ -1,6 +1,13 @@
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import { AnimatePresence, motion } from "framer-motion";
-import { ClipboardCopy, Layers, LocateFixed, Plus, RefreshCw, X } from "lucide-react";
+import { AlertTriangle, ClipboardCopy, Layers, LocateFixed, Plus, RefreshCw, Sparkles, X } from "lucide-react";
+import {
+  chooseOllamaModel,
+  classifyOllamaModel,
+  CLOUD_PROVIDER_PRESETS,
+  isRewriteCapable,
+  PROCAB_CUSTOM_MODEL_NAME,
+} from "@procab/engine";
 import { useProcabStore } from "@/store/useProcabStore";
 import { Button } from "@/components/ui/button";
 import { DEFAULT_OVERLAY_HOTKEY, isElectronEnv, procabBackend } from "@/lib/storage";
@@ -23,6 +30,7 @@ export function SettingsDialog() {
     ollamaOnline,
     ollamaModels,
     refreshOllama,
+    createLocalCoachModel,
     saveAiConfig,
     saveOverlayConfig,
     restartWatcher,
@@ -33,12 +41,23 @@ export function SettingsDialog() {
   const [draft, setDraft] = useState(aiConfig);
   const [overlayDraft, setOverlayDraft] = useState(overlayConfig);
   const [ignoredInput, setIgnoredInput] = useState("");
+  const [buildingModel, setBuildingModel] = useState(false);
+
+  const selectedTier = classifyOllamaModel(draft.ollamaModel);
+  const fastRecommended = chooseOllamaModel("", ollamaModels);
+  const bestBaseForCustom =
+    ollamaModels.find((m) => !/^procab[-:]/i.test(m) && classifyOllamaModel(m) === "recommended") ??
+    ollamaModels.find((m) => !/^procab[-:]/i.test(m) && isRewriteCapable(m)) ??
+    null;
+
+  const wasOpenRef = useRef(false);
 
   useEffect(() => {
-    if (settingsOpen) {
+    if (settingsOpen && !wasOpenRef.current) {
       setDraft(aiConfig);
       setOverlayDraft(overlayConfig);
     }
+    wasOpenRef.current = settingsOpen;
   }, [settingsOpen, aiConfig, overlayConfig]);
 
   async function handleSubmit(e: FormEvent) {
@@ -384,11 +403,25 @@ export function SettingsDialog() {
                     onChange={(e) => setDraft({ ...draft, ollamaModel: e.target.value })}
                     className="h-9 border-2 border-[var(--ink)] bg-white px-3 font-mono text-xs font-semibold text-[var(--ink)] outline-none focus:border-[var(--red)]"
                   >
-                    {ollamaModels.map((m) => (
-                      <option key={m} value={m}>
-                        {m}
-                      </option>
-                    ))}
+                    {ollamaModels.map((m) => {
+                      const tier = classifyOllamaModel(m);
+                      const tag =
+                        tier === "recommended"
+                          ? " [Fast · Recommended]"
+                          : tier === "reasoning_slow"
+                            ? " [Slow reasoning — avoid]"
+                            : tier === "cloud"
+                              ? " [Cloud]"
+                              : tier === "embedding"
+                                ? " [Embedding — incompatible]"
+                                : "";
+                      return (
+                        <option key={m} value={m}>
+                          {m}
+                          {tag}
+                        </option>
+                      );
+                    })}
                   </select>
                 ) : (
                   <input
@@ -398,11 +431,87 @@ export function SettingsDialog() {
                   />
                 )}
               </label>
+
+              {!isRewriteCapable(draft.ollamaModel) && (
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border-2 border-[var(--ink)] bg-[#FFD600]/35 px-3 py-2 text-[11px] font-semibold text-[var(--ink)]">
+                  <div className="flex items-center gap-1.5">
+                    <AlertTriangle className="h-4 w-4 shrink-0 text-[var(--red)]" />
+                    <span>
+                      <strong>{draft.ollamaModel}</strong> ({selectedTier.replace("_", " ")}) is slow or incompatible for prompt rewrites.
+                    </span>
+                  </div>
+                  {fastRecommended && (
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="primary"
+                      className="h-6 rounded-full px-2.5 text-[10px]"
+                      onClick={() => setDraft({ ...draft, ollamaModel: fastRecommended })}
+                    >
+                      Use {fastRecommended}
+                    </Button>
+                  )}
+                </div>
+              )}
+
+              {ollamaOnline && bestBaseForCustom && (
+                <div className="brutal-card-sm flex flex-wrap items-center justify-between gap-2 bg-white px-3 py-2">
+                  <div className="text-[11px]">
+                    <div className="font-bold text-[var(--ink)]">
+                      Dedicated <code className="font-mono">{PROCAB_CUSTOM_MODEL_NAME}</code> Local Model
+                    </div>
+                    <div className="text-[10.5px] text-[var(--ink-muted)]">
+                      Bakes Procab&apos;s coding-prompt contract &amp; low-temp params into Ollama from {bestBaseForCustom}.
+                    </div>
+                  </div>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="ink"
+                    className="h-7 rounded-full px-3 text-[10px]"
+                    disabled={buildingModel}
+                    onClick={() => {
+                      setBuildingModel(true);
+                      void createLocalCoachModel(draft.ollamaUrl, bestBaseForCustom)
+                        .then((ok) => {
+                          if (ok) setDraft((d) => ({ ...d, ollamaModel: PROCAB_CUSTOM_MODEL_NAME }));
+                        })
+                        .finally(() => setBuildingModel(false));
+                    }}
+                  >
+                    <Sparkles className="h-3 w-3" />
+                    {buildingModel ? "Building…" : `Build ${PROCAB_CUSTOM_MODEL_NAME}`}
+                  </Button>
+                </div>
+              )}
             </>
           )}
 
           {draft.provider === "openai_compat" && (
             <>
+              <div className="flex flex-col gap-1.5">
+                <span className="font-mono text-[10px] font-black uppercase tracking-wider text-[var(--ink-muted)]">
+                  Quick Provider Presets
+                </span>
+                <div className="flex flex-wrap gap-1.5">
+                  {CLOUD_PROVIDER_PRESETS.map((preset) => (
+                    <button
+                      key={preset.id}
+                      type="button"
+                      onClick={() =>
+                        setDraft({
+                          ...draft,
+                          apiBaseUrl: preset.apiBaseUrl,
+                          apiModel: preset.apiModel,
+                        })
+                      }
+                      className="cursor-pointer rounded-full border-2 border-[var(--ink)] bg-white px-2.5 py-0.5 font-mono text-[10px] font-black uppercase text-[var(--ink)] transition hover:bg-[var(--ink)] hover:text-white"
+                    >
+                      {preset.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
               <label className="flex flex-col gap-1 font-mono text-[10.5px] font-black uppercase tracking-wider text-[var(--ink)]">
                 API Base URL
                 <input

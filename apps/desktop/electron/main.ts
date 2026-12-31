@@ -16,6 +16,7 @@ import { z } from "zod";
 import {
   AiConfigSchema,
   chooseOllamaModel,
+  createProcabOllamaModel,
   formatSurfaceLabel,
   isAiOrCodingSurface,
   isIgnoredFieldMeta,
@@ -28,6 +29,7 @@ import {
   rewriteWithAi,
   warmOllamaModel,
   type AnalysisReport,
+  type PromptContextProfile,
   type RewriteMode,
 } from "@procab/engine";
 import { DEFAULT_HOTKEY, DesktopDb, type OverlayConfig } from "./db";
@@ -1014,12 +1016,36 @@ function registerIpc(store: DesktopDb): void {
     return listOllamaModels(url);
   });
 
+  ipcMain.handle("procab:ai:createLocalModel", async (_evt, payload) => {
+    const parsed = z
+      .object({
+        baseUrl: z.string().url().optional(),
+        baseModel: z.string().min(1),
+      })
+      .parse(payload);
+    const url = parsed.baseUrl ?? store.getAiConfig().ollamaUrl;
+    const res = await createProcabOllamaModel(url, parsed.baseModel);
+    if (res.ok) {
+      const cur = store.getAiConfig();
+      store.setAiConfig({ ...cur, provider: "ollama", ollamaUrl: url, ollamaModel: res.model });
+      void warmOllamaModel(url, res.model);
+    }
+    return res;
+  });
+
   ipcMain.handle("procab:ai:rewrite", async (evt, payload) => {
     const parsed = z
       .object({
         prompt: z.string().min(1),
         mode: z.enum(["surgical", "concise", "structured_md", "structured_xml", "spec"]),
         report: z.any().nullable(),
+        profile: z
+          .object({
+            stack: z.string().max(120).optional(),
+            targetAgent: z.enum(["auto", "antigravity", "cursor", "claude_code", "chatgpt", "copilot"]).optional(),
+            audience: z.enum(["beginner", "pro"]).optional(),
+          })
+          .optional(),
       })
       .parse(payload);
     activeAiAbort?.abort();
@@ -1042,6 +1068,7 @@ function registerIpc(store: DesktopDb): void {
             evt.sender.send("procab:ai:stream", partial);
           }
         },
+        parsed.profile as Partial<PromptContextProfile> | undefined,
       );
     } finally {
       if (activeAiAbort === controller) {
@@ -1348,14 +1375,16 @@ if (!gotLock) {
     screen.on("display-removed", reclampWindowsToDisplays);
     screen.on("display-added", reclampWindowsToDisplays);
 
-    // Auto-select fast local model (e.g. 1.5b over 7b on CPU) and preload into RAM so first AI click doesn't time out.
+    // Auto-select a fallback model only when the configured model isn't installed, then preload into RAM so first AI click doesn't time out.
     void (async () => {
       if (!db) return;
       const cfg = db.getAiConfig();
       if (cfg.provider !== "ollama") return;
       const status = await listOllamaModels(cfg.ollamaUrl);
       if (!status.online || status.models.length === 0) return;
-      const preferred = chooseOllamaModel(cfg.ollamaModel, status.models);
+      const preferred = status.models.includes(cfg.ollamaModel)
+        ? cfg.ollamaModel
+        : chooseOllamaModel(cfg.ollamaModel, status.models);
       const activeModel = preferred ?? cfg.ollamaModel;
       if (preferred && preferred !== cfg.ollamaModel) {
         db.setAiConfig({ ...cfg, ollamaModel: preferred });

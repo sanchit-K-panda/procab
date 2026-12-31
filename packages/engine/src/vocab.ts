@@ -11,6 +11,7 @@ import refactoringGit from "../../vocab/refactoring_git.json";
 import security from "../../vocab/security.json";
 import testingDebug from "../../vocab/testing_debug.json";
 import uiUx from "../../vocab/ui_ux.json";
+import vibeCoding from "../../vocab/vibe_coding.json";
 import { VocabEntrySchema, type VocabEntry } from "./types";
 
 const RAW_SEED_FILES: readonly unknown[] = [
@@ -27,6 +28,7 @@ const RAW_SEED_FILES: readonly unknown[] = [
   ...security,
   ...testingDebug,
   ...uiUx,
+  ...vibeCoding,
 ];
 
 function validateSeed(rawItems: readonly unknown[]): readonly VocabEntry[] {

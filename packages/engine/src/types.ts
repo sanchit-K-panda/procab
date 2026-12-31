@@ -40,6 +40,33 @@ export type DiagnosticCategory = "vocab" | "ambiguous" | "filler" | "structure" 
 export type DiagnosticSeverity = "error" | "warning" | "info" | "positive";
 export type TaskType = "bug_fix" | "refactor" | "performance" | "testing" | "architecture" | "feature" | "general";
 export type RewriteMode = "surgical" | "concise" | "structured_md" | "structured_xml" | "spec";
+export type TargetAgent = "auto" | "antigravity" | "cursor" | "claude_code" | "chatgpt" | "copilot";
+export type AudienceLevel = "beginner" | "pro";
+
+export interface PromptContextProfile {
+  readonly stack: string;
+  readonly targetAgent: TargetAgent;
+  readonly audience: AudienceLevel;
+}
+
+export interface PromptIntentUpgrade {
+  readonly original: string;
+  readonly technical: string;
+  readonly why: string;
+}
+
+export interface PromptIntentBrief {
+  readonly taskType: TaskType;
+  readonly taskLabel: string;
+  readonly inferredStack: readonly string[];
+  readonly detectedDomains: readonly string[];
+  readonly codeAnchors: readonly string[];
+  readonly vibeUpgrades: readonly PromptIntentUpgrade[];
+  readonly missingGuardrails: readonly string[];
+  readonly detectedTraps: readonly string[];
+  readonly targetAgent: TargetAgent;
+  readonly audience: AudienceLevel;
+}
 
 export interface SuggestionOption {
   readonly label: string;
