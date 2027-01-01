@@ -202,4 +202,13 @@ describe("analyzePrompt", () => {
     expect(analyzePrompt("Add a search bar with debounce to the header", index).taskType).toBe("feature");
     expect(analyzePrompt("Write unit tests for parseConfig covering empty input", index).taskType).toBe("testing");
   });
+
+  it("detects keyboard mash gibberish and caps its quality score below 25", () => {
+    const mash =
+      "dalfjda;lkjf adslkjf\nldskjflaskdfjaslkdfjdsal;kfjdsalfkjdsfkljdslfkjdslkjfladsjf\nlksjfew[afjiopiojdalkfjaeif[aeijfalkw";
+    const res = analyzePrompt(mash, index);
+    expect(res.scores.overall).toBeLessThanOrEqual(25);
+    expect(analyzePrompt("Fix this!", index).scores.overall).toBeGreaterThan(25);
+    expect(analyzePrompt("Check string strengths in parser.ts", index).scores.overall).toBeGreaterThan(25);
+  });
 });

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   AiConfigSchema,
   analyzePrompt,
+  looksLikeGibberish,
   SEED_TEMPLATES,
   SEED_VOCAB,
   VocabIndex,
@@ -518,6 +519,7 @@ export function useOverlayController(): OverlayController {
       overlayConfig.autoLocalAi &&
       (boxActive || stage === "card") &&
       trimmed.split(/\s+/).length >= 5 &&
+      !looksLikeGibberish(trimmed, getSpellChecker() ?? undefined) &&
       trimmed !== lastAutoAiTextRef.current;
 
     if (!canAutoRun) {

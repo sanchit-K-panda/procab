@@ -98,4 +98,12 @@ describe("spell checker", () => {
     expect(analyzePrompt("the studion is laggy. ", index, { showStrengths: false }).counts.spelling).toBe(0);
     expect(analyzePrompt("", index, { spell }).counts.spelling).toBe(0);
   });
+
+  it("flags long unrecognized gibberish words even when Hunspell returns zero suggestions", () => {
+    const mash =
+      "dalfjda;lkjf adslkjf\nldskjflaskdfjaslkdfjdsal;kfjdsalfkjdsfkljdslfkjdslkjfladsjf\nlksjfew[afjiopiojdalkfjaeif[aeijfalkw ";
+    const report = analyzePrompt(mash, index, { spell, spellIncludeTrailing: true, showStrengths: false });
+    expect(report.counts.spelling).toBeGreaterThanOrEqual(4);
+    expect(report.scores.overall).toBeLessThanOrEqual(25);
+  });
 });

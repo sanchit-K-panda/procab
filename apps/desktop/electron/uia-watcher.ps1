@@ -414,7 +414,14 @@ while ($true) {
         ($winTitle -ceq 'Procab Studio')
       )
 
-      if ($elPid -ne 0 -and -not $isOwnProcab -and -not $cur.IsPassword) {
+      if ($isOwnProcab) {
+        if ($wasInEditable) {
+          $wasInEditable = $false
+          $lastKey = ""
+          $lastText = ""
+          Emit-Json @{ type = "focus_blur" }
+        }
+      } elseif ($elPid -ne 0 -and -not $cur.IsPassword) {
         $targetEl = Resolve-EditableElement $focused
         if ($targetEl -ne $null) {
           $tCur = $targetEl.Current

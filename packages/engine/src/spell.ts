@@ -228,7 +228,6 @@ export function buildSpellingDiagnostics(
       kind: "replace",
       matchKind: "exact",
     }));
-    if (suggestions.length === 0) continue;
 
     diagnostics.push({
       id: `spell-${token.start}-${token.raw.toLowerCase()}`,
@@ -239,7 +238,10 @@ export function buildSpellingDiagnostics(
       severity: "warning",
       ruleId: `spell:${key}`,
       title: `Spelling: "${token.raw}"`,
-      message: `Not in the dictionary. Did you mean "${suggestions[0]?.label ?? ""}"?`,
+      message:
+        suggestions.length > 0
+          ? `Not in the dictionary. Did you mean "${suggestions[0]?.label ?? ""}"?`
+          : "Unrecognized word or random text. Replace with a valid word or add it to your dictionary.",
       suggestions,
       contrast: "",
       exampleBefore: "",

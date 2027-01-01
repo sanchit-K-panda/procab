@@ -362,6 +362,22 @@ function updateTrayMenu(): void {
   );
 }
 
+function hideOverlayDockForStudio(): void {
+  if (overlayBlurTimer) {
+    clearTimeout(overlayBlurTimer);
+    overlayBlurTimer = null;
+  }
+  if (overlayBoxActive || overlayExpanded || overlayStage !== "orb") {
+    overlayBoxActive = false;
+    overlayExpanded = false;
+    overlayStage = "orb";
+    if (overlayWindow && !overlayWindow.isDestroyed()) {
+      overlayWindow.setIgnoreMouseEvents(true, { forward: true });
+    }
+    emitOverlayState(true);
+  }
+}
+
 function createMainWindow(): BrowserWindow {
   const icon = loadAppIcon();
   const { bounds, minWidth, minHeight } = computeStudioWindowBounds(screen.getPrimaryDisplay().workArea);
@@ -402,6 +418,9 @@ function createMainWindow(): BrowserWindow {
     win.focus();
   });
 
+  win.on("focus", () => {
+    hideOverlayDockForStudio();
+  });
   win.on("close", (event) => {
     if (!isQuitting && tray) {
       event.preventDefault();
@@ -477,6 +496,9 @@ function createOverlayWindow(): BrowserWindow {
     }, 350);
   });
 
+  win.on("focus", () => {
+    hideOverlayDockForStudio();
+  });
   win.on("close", (event) => {
     if (!isQuitting) {
       event.preventDefault();
@@ -1250,8 +1272,8 @@ function registerIpc(store: DesktopDb): void {
   });
 
   ipcMain.handle("procab:overlay:openStudio", (_evt, prompt) => {
+    hideOverlayDockForStudio();
     showStudio(z.string().optional().parse(prompt));
-    setOverlayStage("orb");
   });
 
   ipcMain.handle("procab:clipboard:read", () => {

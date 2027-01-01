@@ -96,7 +96,7 @@ export function extractPromptIntent(
       if (d.ruleId.startsWith("vibe-") || d.ruleId === "struct-bare-pronoun-ask") {
         detectedTraps.push(d.title);
       }
-      if (d.category === "vocab" || d.category === "ambiguous" || d.category === "spelling") {
+      if (d.category === "vocab" || d.category === "ambiguous") {
         const top = d.suggestions.find((s) => s.kind === "replace");
         if (!top) continue;
         const key = `${d.original.toLowerCase()}->${top.label.toLowerCase()}`;

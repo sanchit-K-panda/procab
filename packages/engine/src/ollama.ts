@@ -1,4 +1,4 @@
-import { detectTaskType, splitPromptSections } from "./analyzer";
+import { detectTaskType, looksLikeGibberish, splitPromptSections } from "./analyzer";
 import { extractPromptIntent, formatCloudIntentContext, formatCompactLocalContext } from "./intent";
 import { similarityRatio } from "./stem";
 import {
@@ -675,6 +675,9 @@ export async function rewriteWithAi(
   if (!prompt.trim()) {
     throw new AiClientError("Prompt is empty.", "invalid_output");
   }
+  if (looksLikeGibberish(prompt)) {
+    throw new AiClientError("Input looks like random text or gibberish. Write a real prompt first.", "invalid_output");
+  }
   if (config.provider === "off") {
     throw new AiClientError("AI rewriter is turned off in Settings.", "disabled");
   }
@@ -762,11 +765,16 @@ export async function rewriteWithAi(
       const fallbackChanges =
         interpreted.changes.length > 0
           ? interpreted.changes
-          : brief.vibeUpgrades.slice(0, 4).map((u) => ({
-              before: u.original,
-              after: u.technical,
-              why: u.why,
-            }));
+          : warnings.length > 0
+            ? []
+            : brief.vibeUpgrades
+                .filter((u) => finalRewritten.toLowerCase().includes(u.technical.toLowerCase()))
+                .slice(0, 4)
+                .map((u) => ({
+                  before: u.original,
+                  after: u.technical,
+                  why: u.why,
+                }));
       const fallbackSummary =
         warnings.length > 0
           ? ""

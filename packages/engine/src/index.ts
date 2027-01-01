@@ -45,6 +45,7 @@ export {
   analyzePrompt,
   detectTaskType,
   estimateTokens,
+  looksLikeGibberish,
   structurePrompt,
   VocabIndex,
 } from "./analyzer";

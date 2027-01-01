@@ -339,6 +339,18 @@ describe("Engine 2 & 3 — model classification, Modelfile, and few-shot steerin
     expect(out.rewritten).toContain("Verification:\n- Run tests.");
     expect(out.warnings).toBeUndefined();
   });
+
+  it("rejects gibberish before calling Ollama", async () => {
+    const fetchMock = vi.fn();
+    vi.stubGlobal("fetch", fetchMock);
+    const mash =
+      "dalfjda;lkjf adslkjf\nldskjflaskdfjaslkdfjdsal;kfjdsalfkjdsfkljdslfkjdslkjfladsjf\nlksjfew[afjiopiojdalkfjaeif[aeijfalkw";
+    await expect(rewriteWithAi(mash, "surgical", baseConfig)).rejects.toMatchObject({
+      name: "AiClientError",
+      code: "invalid_output",
+    });
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
 });
 
 describe("auditRewriteOutput", () => {

@@ -7,7 +7,7 @@ import {
   tokenizeUnmasked,
 } from "./mask";
 import { cleanReplacementTerm, lightStem, matchCase, normalizeToken, similarityRatio } from "./stem";
-import { buildSpellingDiagnostics } from "./spell";
+import { buildSpellingDiagnostics, type SpellChecker } from "./spell";
 import type {
   AnalysisReport,
   AnalyzeOptions,
@@ -249,6 +249,38 @@ export class VocabIndex {
     this.fuzzyBuckets = fuzzyBuckets;
     this.strengthPatterns = strengthPatterns;
   }
+}
+
+const GIBBERISH_MASH_RE = /(?:asdf|sdfg|dfgh|fghj|ghjk|hjkl|lkjf|kjfd|jfds|fdsa|dslf|lfkj|adsl|dalf|sjfe|jfla)/i;
+
+function isGibberishToken(word: string): boolean {
+  if (word.length < 5) return false;
+  if (/[a-z][A-Z]/.test(word)) return false;
+  if (word.length >= 6 && /[bcdfghjklmnpqrstvwxyz]{5,}/i.test(word)) return true;
+  if (word.length >= 6 && GIBBERISH_MASH_RE.test(word)) return true;
+  const vowels = (word.match(/[aeiouy]/gi) ?? []).length;
+  return word.length >= 7 && vowels / word.length < 0.16;
+}
+
+/** Detects keyboard mash or unintelligible text so scoring and AI rewrites never treat it as a valid prompt. */
+export function looksLikeGibberish(text: string, spell?: SpellChecker): boolean {
+  const masked = findMaskedRanges(text);
+  const unmasked = blankMaskedRanges(text, masked);
+  const words = unmasked.match(/[A-Za-z]{3,}/g) ?? [];
+  if (words.length === 0) return false;
+
+  const mashHits = words.filter(isGibberishToken).length;
+  if (words.length === 1) {
+    const only = words[0] ?? "";
+    return only.length >= 16 && isGibberishToken(only);
+  }
+  if (mashHits > 0 && mashHits / words.length >= 0.45) return true;
+
+  if (spell && words.length >= 3) {
+    const unknown = words.filter((w) => !/[a-z][A-Z]/.test(w) && !spell.isCorrect(w)).length;
+    if (unknown / words.length >= 0.75) return true;
+  }
+  return false;
 }
 
 export function estimateTokens(text: string): number {
@@ -893,10 +925,12 @@ export function analyzePrompt(
   };
   for (const d of selected) counts[d.category] += 1;
 
-  const clarity = Math.round(
+  const isGibberish = looksLikeGibberish(unmaskedText, options.spell);
+
+  let clarity = Math.round(
     Math.max(15, Math.min(100, 100 - counts.filler * 6 - counts.ambiguous * 8 - counts.spelling * 4)),
   );
-  const precision = Math.round(
+  let precision = Math.round(
     Math.max(
       15,
       Math.min(
@@ -908,14 +942,21 @@ export function analyzePrompt(
   let structPenalty = counts.structure * 11;
   if (docChecks.some((c) => c.id === "doc-structure" && c.status === "warn")) structPenalty += 18;
   if (docChecks.some((c) => c.id === "doc-imperative" && c.status === "warn")) structPenalty += 10;
-  const structure = Math.round(Math.max(20, Math.min(100, 96 - structPenalty)));
+  let structure = Math.round(Math.max(20, Math.min(100, 96 - structPenalty)));
 
   const actionable = docChecks.filter((c) => c.status === "pass" || c.status === "warn");
-  const actionability = actionable.length
+  let actionability = actionable.length
     ? Math.round(25 + (actionable.filter((c) => c.status === "pass").length / actionable.length) * 75)
     : tokens.length >= 4
       ? 70
       : 40;
+
+  if (isGibberish) {
+    clarity = Math.min(clarity, 18);
+    precision = Math.min(precision, 15);
+    structure = Math.min(structure, 25);
+    actionability = Math.min(actionability, 20);
+  }
   const overall = Math.round(clarity * 0.28 + precision * 0.28 + structure * 0.22 + actionability * 0.22);
 
   const safeFixedPrompt = applyFixes(text, selected.filter((d) => d.category === "filler"));
