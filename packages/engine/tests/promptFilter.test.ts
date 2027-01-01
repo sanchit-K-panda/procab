@@ -192,5 +192,37 @@ describe("looksLikePrompt", () => {
     expect(formatSurfaceLabel("chrome", "My App - Google Chrome", "replit.com")).toBe("REPLIT");
     expect(formatSurfaceLabel("chrome", "Workspace", "lovable.dev")).toBe("LOVABLE");
     expect(formatSurfaceLabel("chrome", "Chat - Google Chrome", "v0.dev")).toBe("V0");
+
+    // Known non-agent URL hosts must never be bypassed by tab titles mentioning AI tool names.
+    expect(
+      isCodingAgentSurface({
+        processName: "chrome",
+        fieldName: "Compose",
+        windowTitle: "Email about Claude - Gmail",
+        urlHost: "mail.google.com",
+      }),
+    ).toBe(false);
+    expect(
+      formatSurfaceLabel("chrome", "Email about Claude - Gmail", "mail.google.com"),
+    ).toBe("CHROME");
+    expect(
+      isCodingAgentSurface(
+        {
+          processName: "chrome",
+          fieldName: "Search",
+          windowTitle: "replit.com - Google Search",
+          urlHost: "google.com",
+        },
+        ["replit.com"],
+      ),
+    ).toBe(false);
+    expect(extractHostFromUrl("http://localhost:3000/chat")).toBe("localhost");
+    expect(extractHostFromUrl("https://replit.com.")).toBe("replit.com");
+    expect(
+      isCodingAgentSurface(
+        { processName: "chrome", fieldName: "", windowTitle: "Local", urlHost: "http://localhost:3000/chat" },
+        ["localhost:3000"],
+      ),
+    ).toBe(true);
   });
 });

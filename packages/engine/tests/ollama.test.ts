@@ -351,6 +351,34 @@ describe("Engine 2 & 3 — model classification, Modelfile, and few-shot steerin
     });
     expect(fetchMock).not.toHaveBeenCalled();
   });
+
+  it("deduplicates echoed trailing sections, clears summary on identical output, and catches bypasses", async () => {
+    const raw = "Audit auth middleware\n\nConstraints:\n- Minimal diff.\n\nVerification:\n- Run tests.";
+    const echoed = "Audit the auth middleware.\n\nConstraints:\n- Minimal diff.\n\nVerification:\n- Run tests.";
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue(
+        new Response(`${JSON.stringify({ message: { content: echoed }, done: true })}\n`, { status: 200 }),
+      ),
+    );
+    const out = await rewriteWithAi(raw, "surgical", { ...baseConfig, ollamaModel: "procab-coach:latest" });
+    expect(out.rewritten.match(/Constraints:/g)).toHaveLength(1);
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue(
+        new Response(`${JSON.stringify({ message: { content: "fix the login crash" }, done: true })}\n`, { status: 200 }),
+      ),
+    );
+    const same = await rewriteWithAi("fix the login crash", "surgical", baseConfig);
+    expect(same.summary).toBe("");
+
+    expect(auditRewriteOutput("Refactor `uploadFile` helper", "Refactor upload helper `uploadFile`.")).toEqual([]);
+    expect(auditRewriteOutput("Check `user_api_client` timeout", "Check API client `user_api_client` timeout.")).toEqual([]);
+    expect(auditRewriteOutput("Fix the login page", "Add file uploading to the login page.").length).toBeGreaterThan(0);
+    expect(auditRewriteOutput("Fix login button", "Fix the login button in <specify target file>.").length).toBeGreaterThan(0);
+    expect(auditRewriteOutput("Audit remaining work", "Please implement the remaining roadmap items.").length).toBeGreaterThan(0);
+  });
 });
 
 describe("auditRewriteOutput", () => {

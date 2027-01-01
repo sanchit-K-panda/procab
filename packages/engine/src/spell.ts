@@ -218,16 +218,18 @@ export function buildSpellingDiagnostics(
     if (checker.isCorrect(token.raw)) continue;
 
     const key = token.raw.toLowerCase();
-    if (!lookedUp.has(key) && lookedUp.size >= MAX_UNIQUE_SUGGESTION_LOOKUPS) continue;
-    lookedUp.add(key);
+    const canLookupSuggestions = lookedUp.has(key) || lookedUp.size < MAX_UNIQUE_SUGGESTION_LOOKUPS;
+    if (canLookupSuggestions) lookedUp.add(key);
 
-    const suggestions: SuggestionOption[] = checker.suggest(token.raw).map((word) => ({
-      label: word,
-      replacement: word,
-      detail: `Spelling fix for "${token.raw}"`,
-      kind: "replace",
-      matchKind: "exact",
-    }));
+    const suggestions: SuggestionOption[] = canLookupSuggestions
+      ? checker.suggest(token.raw).map((word) => ({
+          label: word,
+          replacement: word,
+          detail: `Spelling fix for "${token.raw}"`,
+          kind: "replace",
+          matchKind: "exact",
+        }))
+      : [];
 
     diagnostics.push({
       id: `spell-${token.start}-${token.raw.toLowerCase()}`,

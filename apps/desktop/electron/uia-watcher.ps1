@@ -1,4 +1,4 @@
-param(
+﻿param(
   [int]$IgnorePid = 0,
   [int]$IntervalMs = 220
 )
@@ -343,16 +343,59 @@ function Handle-Command($line) {
 }
 
 $procCache = @{}
-$urlHostCache = @{}
+$urlBarElCache = @{}
 $browserProcRe = '^(?:chrome|msedge|brave|firefox|opera|arc|vivaldi|chromium)$'
+$urlBarNameRe = '^(?:Address(?: and search)? bar|Omnibox|Search with .+ or enter address|Search or enter address|Location)$'
+
+function ConvertTo-UrlHost($rawUrl) {
+  if (-not $rawUrl) { return "" }
+  $trimmed = ([string]$rawUrl).Trim()
+  if (-not $trimmed) { return "" }
+  if ($trimmed -match '^[a-zA-Z][a-zA-Z0-9+.-]*:' -and -not ($trimmed -match '^https?://')) {
+    if (-not ($trimmed -match '^[a-zA-Z0-9.-]+:\d+(?:[/?#]|$)')) { return "" }
+  }
+  $cand = if ($trimmed -match '^https?://') { $trimmed } else { "https://$trimmed" }
+  try {
+    $uri = [System.Uri]$cand
+    if ($uri.Scheme -ne 'http' -and $uri.Scheme -ne 'https') { return "" }
+    $h = $uri.Host.ToLower() -replace '^www\.', '' -replace '\.+$', ''
+    if ($h -and ($h.Contains(".") -or $h -eq 'localhost')) { return $h }
+  } catch {}
+  return ""
+}
+
+function Test-InsideDocument($el, $root) {
+  $node = $el
+  for ($depth = 0; $depth -lt 10 -and $node -ne $null; $depth++) {
+    try {
+      $parent = $controlWalker.GetParent($node)
+      if ($parent -eq $null -or $parent -eq $root) { return $false }
+      if ($parent.Current.ControlType -eq $docType) { return $true }
+      $node = $parent
+    } catch {
+      return $false
+    }
+  }
+  return $false
+}
 
 function Get-BrowserUrlHost($hwnd, $winTitle, $procName) {
   if ($hwnd -le 0 -or -not ($procName -match $browserProcRe)) { return "" }
-  $cacheKey = "$hwnd|$winTitle"
-  if ($urlHostCache.ContainsKey($cacheKey)) {
-    return [string]$urlHostCache[$cacheKey]
+
+  # Reuse the cached chrome address-bar AutomationElement per HWND so tab switches and
+  # SPA navigations with identical window titles always read the live URL value.
+  $cachedEl = $urlBarElCache[$hwnd]
+  if ($cachedEl -ne $null) {
+    try {
+      $vp = $null
+      if ($cachedEl.TryGetCurrentPattern($valuePattern, [ref]$vp) -and $vp -ne $null) {
+        return (ConvertTo-UrlHost $vp.Current.Value)
+      }
+    } catch {
+      $urlBarElCache.Remove($hwnd)
+    }
   }
-  $hostVal = ""
+
   try {
     $root = [System.Windows.Automation.AutomationElement]::FromHandle([IntPtr]$hwnd)
     if ($root -ne $null) {
@@ -362,29 +405,20 @@ function Get-BrowserUrlHost($hwnd, $winTitle, $procName) {
       )
       $edits = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $editCond)
       foreach ($ed in $edits) {
-        $name = [string]$ed.Current.Name
-        if ($name -match '(?:Address(?: and search)? bar|Search with|Location|URL)') {
+        $name = ([string]$ed.Current.Name).Trim()
+        if ($name -match $urlBarNameRe) {
+          if (Test-InsideDocument $ed $root) { continue }
           $vp = $null
           if ($ed.TryGetCurrentPattern($valuePattern, [ref]$vp) -and $vp -ne $null) {
-            $rawUrl = [string]$vp.Current.Value
-            if ($rawUrl -and -not ($rawUrl -match '^(?:chrome|edge|brave|about|file|view-source|devtools):')) {
-              $cand = if ($rawUrl -match '^https?://') { $rawUrl } else { "https://$rawUrl" }
-              try {
-                $uri = [System.Uri]$cand
-                if ($uri.Host -and $uri.Host.Contains(".")) {
-                  $hostVal = $uri.Host.ToLower() -replace '^www\.', ''
-                  break
-                }
-              } catch {}
-            }
+            if ($urlBarElCache.Count -gt 40) { $urlBarElCache.Clear() }
+            $urlBarElCache[$hwnd] = $ed
+            return (ConvertTo-UrlHost $vp.Current.Value)
           }
         }
       }
     }
   } catch {}
-  if ($urlHostCache.Count -gt 120) { $urlHostCache.Clear() }
-  $urlHostCache[$cacheKey] = $hostVal
-  return $hostVal
+  return ""
 }
 
 Emit-Json @{ type = "ready" }

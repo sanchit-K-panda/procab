@@ -454,10 +454,24 @@ export class DesktopDb {
     try {
       const parsed = JSON.parse(raw) as Partial<OverlayConfig>;
       const ignoredApps = Array.isArray(parsed.ignoredApps)
-        ? [...new Set(parsed.ignoredApps.map((a) => String(a).trim().toLowerCase()).filter(Boolean))].slice(0, 60)
+        ? [
+            ...new Set(
+              parsed.ignoredApps
+                .filter((a): a is string => typeof a === "string")
+                .map((a) => a.trim().toLowerCase())
+                .filter(Boolean),
+            ),
+          ].slice(0, 60)
         : [];
       const allowedAgents = Array.isArray(parsed.allowedAgents)
-        ? [...new Set(parsed.allowedAgents.map((a) => String(a).trim().toLowerCase()).filter(Boolean))].slice(0, 60)
+        ? [
+            ...new Set(
+              parsed.allowedAgents
+                .filter((a): a is string => typeof a === "string")
+                .map((a) => a.trim().toLowerCase())
+                .filter(Boolean),
+            ),
+          ].slice(0, 60)
         : [];
       const hotkey =
         typeof parsed.hotkey === "string" && parsed.hotkey.trim().length > 0
@@ -500,13 +514,23 @@ export class DesktopDb {
       promptOnly: Boolean(config.promptOnly),
       codingAgentsOnly: Boolean(config.codingAgentsOnly),
       allowedAgents: [
-        ...new Set((config.allowedAgents ?? []).map((a) => String(a).trim().toLowerCase()).filter(Boolean)),
+        ...new Set(
+          (config.allowedAgents ?? [])
+            .filter((a): a is string => typeof a === "string")
+            .map((a) => a.trim().toLowerCase())
+            .filter(Boolean),
+        ),
       ].slice(0, 60),
       autoLocalAi: Boolean(config.autoLocalAi),
       launchAtLogin: Boolean(config.launchAtLogin),
       hotkey: config.hotkey?.trim() || DEFAULT_OVERLAY_CONFIG.hotkey,
       ignoredApps: [
-        ...new Set((config.ignoredApps ?? []).map((a) => String(a).trim().toLowerCase()).filter(Boolean)),
+        ...new Set(
+          (config.ignoredApps ?? [])
+            .filter((a): a is string => typeof a === "string")
+            .map((a) => a.trim().toLowerCase())
+            .filter(Boolean),
+        ),
       ].slice(0, 60),
     };
     this.setRawSetting("overlay_config", JSON.stringify(valid));

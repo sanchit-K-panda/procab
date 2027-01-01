@@ -143,6 +143,13 @@ describe("DesktopDb reliability", () => {
     expect(saved.launchAtLogin).toBe(true);
     expect(saved.hotkey).toBe("CommandOrControl+Alt+Space");
     expect(saved.ignoredApps).toEqual(["discord", "whatsapp"]);
+
+    // Non-string entries in legacy/corrupt JSON rows must be dropped.
+    db.setOverlayConfig({
+      ...saved,
+      allowedAgents: [null as unknown as string, 123 as unknown as string, "replit.com"],
+    });
+    expect(db.getOverlayConfig().allowedAgents).toEqual(["replit.com"]);
     db.close();
   });
 });

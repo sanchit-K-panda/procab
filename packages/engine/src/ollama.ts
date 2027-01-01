@@ -99,9 +99,9 @@ const MODE_INSTRUCTIONS: Readonly<Record<RewriteMode, string>> = {
   concise:
     "Compress into sharp, imperative engineering instructions with zero filler while preserving every technical requirement, file path, and constraint.",
   structured_md:
-    "Rewrite into crisp Markdown sections: ### Task, ### Context/Reproduction (if bug), ### Constraints (positive targets + Scope Lock), ### Verification. Use <specify ...> only where a critical fact is missing.",
+    "Rewrite into crisp Markdown sections: ### Task, ### Context/Reproduction (if bug), ### Constraints (positive targets + Scope Lock), ### Verification. Mark missing details briefly without literal angle-bracket placeholders.",
   structured_xml:
-    "Rewrite into clean XML tags optimized for coding agents: <task>, <constraints>, <verification>, <output_format>. Use <specify ...> only where critical info is missing.",
+    "Rewrite into clean XML tags optimized for coding agents: <task>, <constraints>, <verification>, <output_format>. Mark missing details briefly without literal angle-bracket placeholders.",
   spec:
     "Expand into a tight engineering mini-spec with Goal, Technical Requirements (quantified), Scope Lock / Non-goals, Edge Cases, and Executable Verification Criteria.",
 };
@@ -262,12 +262,15 @@ export function cleanRewriteText(raw: string): string {
   return text;
 }
 
-const LITERAL_PLACEHOLDER_RE = /<\s*(?:placeholder|todo|insert[^>\n]{0,20}|your[- _][^>\n]{0,20})\s*>/i;
+const LITERAL_PLACEHOLDER_RE =
+  /<\s*(?:placeholders?|tbd|todo|insert\b[^>\n]{0,40}|specify\b[^>\n]{0,40}|your[- _][^>\n]{0,30}|[a-z]+(?:-[a-z]+)+)\s*>|\[\s*placeholders?\s*\]/i;
 
 const SECTION_MARKERS: readonly (readonly [string, RegExp])[] = [
-  ["Constraints", /(?:^|\n)\s*(?:###\s+)?constraints\s*:?/i],
-  ["Verification", /(?:^|\n)\s*(?:###\s+)?verification\s*:?/i],
-  ["Expected/Actual", /\bexpected\s*:/i],
+  ["Constraints", /(?:^|\n)[ \t]*(?:#{1,6}[ \t]+|\*\*)?constraints(?:\s*:|\*\*|\s*$)/im],
+  ["Verification", /(?:^|\n)[ \t]*(?:#{1,6}[ \t]+|\*\*)?verification(?:\s*:|\*\*|\s*$)/im],
+  ["Output Format", /(?:^|\n)[ \t]*(?:#{1,6}[ \t]+|\*\*)?output format(?:\s*:|\*\*|\s*$)/im],
+  ["Reproduction", /(?:^|\n)[ \t]*(?:#{1,6}[ \t]+|\*\*)?reproduction(?:\s*:|\*\*|\s*$)/im],
+  ["Expected/Actual", /(?:^|\n)[ \t]*(?:[-*][ \t]+)?\*{0,2}expected\*{0,2}\s*:/im],
 ];
 
 const HIGH_SPECIFICITY_TERMS: readonly string[] = [
@@ -298,8 +301,14 @@ const AUDIT_STOPWORDS = new Set([
   "good", "nice", "like", "very", "want", "need", "help", "please", "code", "app",
 ]);
 
+function splitIdentifiers(text: string): string {
+  return text
+    .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
+    .replace(/[_/.-]+/g, " ");
+}
+
 function contentTokens(text: string): string[] {
-  return [...new Set((text.toLowerCase().match(/[a-z]{4,}/g) ?? []).filter((w) => !AUDIT_STOPWORDS.has(w)))];
+  return [...new Set((splitIdentifiers(text).toLowerCase().match(/[a-z]{4,}/g) ?? []).filter((w) => !AUDIT_STOPWORDS.has(w)))];
 }
 
 function tokenMatches(needle: string, haystack: readonly string[]): boolean {
@@ -307,6 +316,9 @@ function tokenMatches(needle: string, haystack: readonly string[]): boolean {
     (h) => h === needle || (h.length >= 5 && needle.length >= 5 && similarityRatio(needle, h) >= 0.72),
   );
 }
+
+const PLANNING_FLIP_RE =
+  /^\s*(?:please\s+)?(?:implement|build|create|add\s+a\s+feature|write\s+a\s+new|refactor\s+the\s+codebase)\b/i;
 
 /** Deterministic post-rewrite guard that flags literal placeholders, dropped sections, intent flips, or hallucinated terms. */
 export function auditRewriteOutput(original: string, rewritten: string): string[] {
@@ -318,7 +330,7 @@ export function auditRewriteOutput(original: string, rewritten: string): string[
 
   const dropped: string[] = [];
   for (const [label, re] of SECTION_MARKERS) {
-    if (re.test(original) && !new RegExp(label === "Expected/Actual" ? "expected" : label, "i").test(rewritten)) {
+    if (re.test(original) && !re.test(rewritten)) {
       dropped.push(label);
     }
   }
@@ -327,26 +339,26 @@ export function auditRewriteOutput(original: string, rewritten: string): string[
   }
 
   const origTask = detectTaskType(original);
-  if (
-    origTask === "planning" &&
-    /^\s*(?:implement|build|create)\b/i.test(rewritten) &&
-    !/^\s*(?:implement|build|create)\b/i.test(original)
-  ) {
+  if (origTask === "planning" && PLANNING_FLIP_RE.test(rewritten) && !PLANNING_FLIP_RE.test(original)) {
     warnings.push("Turned a planning or audit request into a build command.");
   }
 
+  const origSplit = splitIdentifiers(original);
   const invented = HIGH_SPECIFICITY_TERMS.filter(
-    (term) => new RegExp(`\\b${term}s?\\b`, "i").test(rewritten) && !new RegExp(`\\b${term}s?\\b`, "i").test(original),
+    (term) =>
+      new RegExp(`\\b${term}(?:s|es|ed|ing|er|ation)?\\b`, "i").test(rewritten) &&
+      !new RegExp(`\\b${term}(?:s|es|ed|ing|er|ation)?\\b`, "i").test(origSplit),
   );
   if (invented.length > 0) {
     warnings.push(`Added unmentioned concept(s): ${invented.slice(0, 4).join(", ")}.`);
   }
 
   const origTokens = contentTokens(splitPromptSections(original).primary);
-  const outTokens = contentTokens(rewritten);
-  if (origTokens.length >= 6 && outTokens.length > 0) {
+  const outTokens = contentTokens(splitPromptSections(rewritten).primary);
+  if (origTokens.length >= 4 && outTokens.length > 0) {
     const kept = origTokens.filter((t) => tokenMatches(t, outTokens)).length;
-    if (kept / origTokens.length < 0.3) {
+    const minRatio = origTokens.length >= 6 ? 0.3 : 0.25;
+    if (kept / origTokens.length < minRatio) {
       warnings.push("Output drifted far from your original draft.");
     }
   }
@@ -675,7 +687,11 @@ export async function rewriteWithAi(
   if (!prompt.trim()) {
     throw new AiClientError("Prompt is empty.", "invalid_output");
   }
-  if (looksLikeGibberish(prompt)) {
+  const reportSaysGibberish =
+    report !== null &&
+    report.wordCount >= 3 &&
+    report.counts.spelling / report.wordCount >= 0.75;
+  if (looksLikeGibberish(prompt) || reportSaysGibberish) {
     throw new AiClientError("Input looks like random text or gibberish. Write a real prompt first.", "invalid_output");
   }
   if (config.provider === "off") {
@@ -707,7 +723,8 @@ export async function rewriteWithAi(
 
       const url = `${config.ollamaUrl.replace(/\/+$/, "")}/api/chat`;
       const preparedPrompt = report?.rewrittenPrompt?.trim() ? report.rewrittenPrompt : prompt;
-      const { primary: bodyToRewrite, trailingSections } = splitPromptSections(preparedPrompt);
+      const { primary: bodyToRewrite } = splitPromptSections(preparedPrompt);
+      const { trailingSections } = splitPromptSections(prompt);
       const { numPredict, numCtx } = ollamaLimits(bodyToRewrite);
       const fewShots = selectLocalFewShots(brief.taskType);
       const compactContext = formatCompactLocalContext(brief);
@@ -757,14 +774,18 @@ export async function rewriteWithAi(
       }
       const content = await readOllamaContent(resp, dog, onToken);
       const interpreted = interpretModelOutput(content);
-      const finalRewritten = trailingSections
-        ? `${interpreted.rewritten.trimEnd()}\n\n${trailingSections}`
+      const modelPrimary = trailingSections
+        ? splitPromptSections(interpreted.rewritten).primary.trimEnd()
         : interpreted.rewritten;
+      const finalRewritten = trailingSections
+        ? `${modelPrimary}\n\n${trailingSections}`
+        : modelPrimary;
+      const isIdentical = finalRewritten.trim() === prompt.trim();
       const warnings = auditRewriteOutput(prompt, finalRewritten);
       const fallbackChanges =
         interpreted.changes.length > 0
           ? interpreted.changes
-          : warnings.length > 0
+          : isIdentical || warnings.length > 0
             ? []
             : brief.vibeUpgrades
                 .filter((u) => finalRewritten.toLowerCase().includes(u.technical.toLowerCase()))
@@ -775,7 +796,7 @@ export async function rewriteWithAi(
                   why: u.why,
                 }));
       const fallbackSummary =
-        warnings.length > 0
+        isIdentical || warnings.length > 0
           ? ""
           : interpreted.summary ||
             (brief.inferredStack.length > 0

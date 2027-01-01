@@ -106,4 +106,10 @@ describe("spell checker", () => {
     expect(report.counts.spelling).toBeGreaterThanOrEqual(4);
     expect(report.scores.overall).toBeLessThanOrEqual(25);
   });
+
+  it("keeps flagging unique unknown words past 12", () => {
+    const words = Array.from({ length: 15 }, (_, i) => `zqxj${String.fromCharCode(97 + i)}vkmp`).join(" ") + " ";
+    const report = analyzePrompt(words, index, { spell, spellIncludeTrailing: true, showStrengths: false });
+    expect(report.counts.spelling).toBe(15);
+  });
 });

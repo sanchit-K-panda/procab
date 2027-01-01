@@ -59,20 +59,34 @@ const PLACEHOLDER_ECHO_RE = /^(?:ask anything(?:,\s*@ to mention.*|\.{3}|…)?|m
 /** Normalizes a raw browser address-bar string into a lowercase hostname (empty for internal/non-web URLs). */
 export function extractHostFromUrl(rawUrl: string): string {
   const trimmed = rawUrl.trim();
-  if (!trimmed || /^(?:chrome|edge|brave|about|file|view-source|devtools):/i.test(trimmed)) return "";
+  if (!trimmed) return "";
+  if (/^[a-z][a-z0-9+.-]*:/i.test(trimmed) && !/^https?:\/\//i.test(trimmed)) {
+    // Reject non-http(s) schemes (chrome://, opera://, javascript:, data:, etc.), while keeping bare host:port.
+    if (!/^[a-z0-9.-]+:\d+(?:[/?#]|$)/i.test(trimmed)) return "";
+  }
   const candidate = /^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`;
   try {
     const parsed = new URL(candidate);
-    const host = parsed.hostname.toLowerCase().replace(/^www\./, "");
-    return host.includes(".") ? host : "";
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return "";
+    const host = parsed.hostname.toLowerCase().replace(/^www\./, "").replace(/\.+$/, "");
+    if (!host) return "";
+    return host.includes(".") || host === "localhost" ? host : "";
   } catch {
     return "";
   }
 }
 
+function normalizeAllowedEntry(raw: string): string {
+  const trimmed = raw.trim().toLowerCase();
+  if (!trimmed) return "";
+  const asHost = extractHostFromUrl(trimmed);
+  if (asHost) return asHost;
+  return trimmed.replace(/^https?:\/\//, "").split(/[/?#]/)[0]?.replace(/:\d+$/, "").replace(/\.+$/, "") ?? "";
+}
+
 function hostMatchesDomain(host: string, domain: string): boolean {
-  const cleanHost = host.trim().toLowerCase().replace(/^www\./, "");
-  const cleanDomain = domain.trim().toLowerCase().replace(/^www\./, "");
+  const cleanHost = host.trim().toLowerCase().replace(/^www\./, "").replace(/\.+$/, "");
+  const cleanDomain = domain.trim().toLowerCase().replace(/^www\./, "").replace(/\.+$/, "");
   if (!cleanHost || !cleanDomain) return false;
   return cleanHost === cleanDomain || cleanHost.endsWith(`.${cleanDomain}`);
 }
@@ -129,18 +143,28 @@ export function isCodingAgentSurface(meta: FocusMeta, allowedCustom: readonly st
   if (AI_PROCESS_RE.test(meta.processName)) return true;
 
   const host = meta.urlHost ? extractHostFromUrl(meta.urlHost) : "";
-  if (host && ALLOWED_WEB_AGENT_HOSTS.some((d) => hostMatchesDomain(host, d))) return true;
+  if (host) {
+    if (ALLOWED_WEB_AGENT_HOSTS.some((d) => hostMatchesDomain(host, d))) return true;
+    for (const rawEntry of allowedCustom) {
+      const entry = normalizeAllowedEntry(rawEntry);
+      if (!entry) continue;
+      if ((entry.includes(".") || entry === "localhost") && hostMatchesDomain(host, entry)) return true;
+    }
+    // When the real browser URL host is known and not allowlisted, never fall back to tab titles
+    // (prevents Gmail/WhatsApp/Discord/Google Search titles mentioning "Claude" or "replit.com" from matching).
+    return false;
+  }
+
   if (meta.windowTitle && AI_WINDOW_TITLE_RE.test(meta.windowTitle)) return true;
 
   if (allowedCustom.length > 0) {
     const procLower = meta.processName.trim().toLowerCase().replace(/\.exe$/i, "");
     const titleLower = (meta.windowTitle ?? "").trim().toLowerCase();
     for (const rawEntry of allowedCustom) {
-      const entry = rawEntry.trim().toLowerCase().replace(/^https?:\/\//, "").split("/")[0] ?? "";
+      const entry = normalizeAllowedEntry(rawEntry);
       if (!entry) continue;
-      if (host && entry.includes(".") && hostMatchesDomain(host, entry)) return true;
       if (procLower && procLower.includes(entry)) return true;
-      if (titleLower && titleLower.includes(entry)) return true;
+      if (!entry.includes(".") && titleLower && titleLower.includes(entry)) return true;
     }
   }
   return false;
@@ -182,27 +206,27 @@ export function looksLikePrompt(
 
 export function formatSurfaceLabel(processName: string, windowTitle = "", urlHost = ""): string {
   const lower = processName.toLowerCase();
-  const titleLower = windowTitle.toLowerCase();
-  const hostLower = urlHost.toLowerCase();
+  const host = urlHost ? extractHostFromUrl(urlHost) : "";
+  const titleLower = host ? "" : windowTitle.toLowerCase();
   if (lower.includes("antigravity") || titleLower.includes("antigravity")) return "ANTIGRAVITY";
-  if (lower.includes("claude") || titleLower.includes("claude") || hostMatchesDomain(hostLower, "claude.ai")) return "CLAUDE";
-  if (lower.includes("replit") || titleLower.includes("replit") || hostMatchesDomain(hostLower, "replit.com")) return "REPLIT";
-  if (titleLower.includes("lovable") || hostMatchesDomain(hostLower, "lovable.dev") || hostMatchesDomain(hostLower, "gptengineer.app")) return "LOVABLE";
-  if (titleLower.includes("v0") || hostMatchesDomain(hostLower, "v0.dev")) return "V0";
-  if (titleLower.includes("bolt.new") || hostMatchesDomain(hostLower, "bolt.new")) return "BOLT";
-  if (titleLower.includes("stackblitz") || hostMatchesDomain(hostLower, "stackblitz.com")) return "STACKBLITZ";
-  if (titleLower.includes("codesandbox") || hostMatchesDomain(hostLower, "codesandbox.io")) return "CODESANDBOX";
-  if (titleLower.includes("project idx") || titleLower.includes("firebase studio") || hostMatchesDomain(hostLower, "idx.google.com") || hostMatchesDomain(hostLower, "firebase.studio")) return "IDX";
-  if (lower.includes("chatgpt") || titleLower.includes("chatgpt") || hostMatchesDomain(hostLower, "chatgpt.com") || hostMatchesDomain(hostLower, "chat.openai.com")) return "CHATGPT";
-  if (titleLower.includes("gemini") || titleLower.includes("ai studio") || hostMatchesDomain(hostLower, "gemini.google.com") || hostMatchesDomain(hostLower, "aistudio.google.com")) return "GEMINI";
-  if (lower.includes("perplexity") || titleLower.includes("perplexity") || hostMatchesDomain(hostLower, "perplexity.ai")) return "PERPLEXITY";
-  if (titleLower.includes("deepseek") || hostMatchesDomain(hostLower, "chat.deepseek.com")) return "DEEPSEEK";
-  if (titleLower.includes("grok") || hostMatchesDomain(hostLower, "grok.com")) return "GROK";
+  if (lower.includes("claude") || titleLower.includes("claude") || hostMatchesDomain(host, "claude.ai")) return "CLAUDE";
+  if (lower.includes("replit") || titleLower.includes("replit") || hostMatchesDomain(host, "replit.com")) return "REPLIT";
+  if (titleLower.includes("lovable") || hostMatchesDomain(host, "lovable.dev") || hostMatchesDomain(host, "gptengineer.app")) return "LOVABLE";
+  if (titleLower.includes("v0") || hostMatchesDomain(host, "v0.dev")) return "V0";
+  if (titleLower.includes("bolt.new") || hostMatchesDomain(host, "bolt.new")) return "BOLT";
+  if (titleLower.includes("stackblitz") || hostMatchesDomain(host, "stackblitz.com")) return "STACKBLITZ";
+  if (titleLower.includes("codesandbox") || hostMatchesDomain(host, "codesandbox.io")) return "CODESANDBOX";
+  if (titleLower.includes("project idx") || titleLower.includes("firebase studio") || hostMatchesDomain(host, "idx.google.com") || hostMatchesDomain(host, "firebase.studio")) return "IDX";
+  if (lower.includes("chatgpt") || titleLower.includes("chatgpt") || hostMatchesDomain(host, "chatgpt.com") || hostMatchesDomain(host, "chat.openai.com")) return "CHATGPT";
+  if (titleLower.includes("gemini") || titleLower.includes("ai studio") || hostMatchesDomain(host, "gemini.google.com") || hostMatchesDomain(host, "aistudio.google.com")) return "GEMINI";
+  if (lower.includes("perplexity") || titleLower.includes("perplexity") || hostMatchesDomain(host, "perplexity.ai")) return "PERPLEXITY";
+  if (titleLower.includes("deepseek") || hostMatchesDomain(host, "chat.deepseek.com")) return "DEEPSEEK";
+  if (titleLower.includes("grok") || hostMatchesDomain(host, "grok.com")) return "GROK";
   if (titleLower.includes("codex")) return "CODEX";
   if (titleLower.includes("devin")) return "DEVIN";
-  if (lower.includes("copilot") || titleLower.includes("copilot") || hostMatchesDomain(hostLower, "copilot.microsoft.com")) return "COPILOT";
-  if (lower.includes("cursor") || titleLower.includes("cursor") || hostMatchesDomain(hostLower, "cursor.com")) return "CURSOR";
-  if (lower.includes("windsurf") || titleLower.includes("windsurf") || hostMatchesDomain(hostLower, "windsurf.com")) return "WINDSURF";
+  if (lower.includes("copilot") || titleLower.includes("copilot") || hostMatchesDomain(host, "copilot.microsoft.com")) return "COPILOT";
+  if (lower.includes("cursor") || titleLower.includes("cursor") || hostMatchesDomain(host, "cursor.com")) return "CURSOR";
+  if (lower.includes("windsurf") || titleLower.includes("windsurf") || hostMatchesDomain(host, "windsurf.com")) return "WINDSURF";
   if (lower === "code" || lower.includes("vscode") || titleLower.includes("visual studio code")) return "VS CODE";
   if (lower.includes("chrome")) return "CHROME";
   if (lower.includes("msedge") || lower.includes("edge")) return "EDGE";

@@ -210,5 +210,18 @@ describe("analyzePrompt", () => {
     expect(res.scores.overall).toBeLessThanOrEqual(25);
     expect(analyzePrompt("Fix this!", index).scores.overall).toBeGreaterThan(25);
     expect(analyzePrompt("Check string strengths in parser.ts", index).scores.overall).toBeGreaterThan(25);
+    expect(analyzePrompt("Refactor strcpy and sprintf", index).scores.overall).toBeGreaterThan(25);
+    expect(analyzePrompt("Update downstream passphrase check", index).scores.overall).toBeGreaterThan(25);
+    expect(analyzePrompt("qwertyuiop", index).scores.overall).toBeLessThanOrEqual(25);
+    expect(analyzePrompt("xqzb wvkp", index).scores.overall).toBeLessThanOrEqual(25);
+  });
+
+  it("handles fenced YAML, heading variants, Expected/Actual, and planning priority", () => {
+    const yaml = "Fix this YAML config:\n```yaml\nconstraints:\n  maxRetries: 3\n```";
+    expect(analyzePrompt(yaml, index).taskType).toBe("bug_fix");
+    expect(analyzePrompt("Audit our test coverage and list remaining work for the roadmap", index).taskType).toBe("planning");
+    expect(analyzePrompt("What features are missing in our editor right now", index).taskType).toBe("planning");
+    expect(analyzePrompt("what's left in our app\n\n## Constraints\n- Minimal diff.\n\n## Verification\n- Run tests.", index).taskType).toBe("planning");
+    expect(analyzePrompt("Audit app\n\nConstraints:\n- Minimal diff.\n\nVerification:\n- Run tests.", index).taskType).toBe("planning");
   });
 });

@@ -74,6 +74,7 @@ export interface ProcabDesktopApi {
     mode: RewriteMode;
     report: AnalysisReport | null;
     profile?: Partial<PromptContextProfile>;
+    isAuto?: boolean;
   }) => Promise<AiRewriteResult>;
   cancelAiRewrite: () => Promise<void>;
   copyAndHide: (text: string) => Promise<void>;

@@ -7,6 +7,7 @@ import {
   SEED_VOCAB,
   VocabIndex,
   type AiConfig,
+  type AnalysisReport,
   type PromptDiagnostic,
   type PromptTemplate,
   type RewriteMode,
@@ -84,8 +85,10 @@ export function useOverlayController(): OverlayController {
 
   const aiAbortRef = useRef<AbortController | null>(null);
   const autoAiAbortRef = useRef<AbortController | null>(null);
+  const autoAiInFlightRef = useRef(false);
   const lastAutoAiTextRef = useRef("");
   const aiBusyRef = useRef(false);
+  const reportRef = useRef<AnalysisReport | null>(null);
   const typingTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const stageRef = useRef<OverlayStage>(stage);
   const hoveringSurfaceRef = useRef(false);
@@ -126,6 +129,7 @@ export function useOverlayController(): OverlayController {
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [analyzedPrompt, index, typingActive, spellVersion],
   );
+  reportRef.current = report;
 
   const visibleDiags = useMemo(
     () => report.diagnostics.filter((d) => !dismissed.has(dismissKey(d))),
@@ -517,7 +521,7 @@ export function useOverlayController(): OverlayController {
       isDesktop &&
       aiConfig.provider === "ollama" &&
       overlayConfig.autoLocalAi &&
-      (boxActive || stage === "card") &&
+      boxActive &&
       trimmed.split(/\s+/).length >= 5 &&
       !looksLikeGibberish(trimmed, getSpellChecker() ?? undefined) &&
       trimmed !== lastAutoAiTextRef.current;
@@ -531,9 +535,10 @@ export function useOverlayController(): OverlayController {
       autoAiAbortRef.current?.abort();
       const controller = new AbortController();
       autoAiAbortRef.current = controller;
+      autoAiInFlightRef.current = true;
       lastAutoAiTextRef.current = trimmed;
       void procabBackend
-        .aiRewrite(trimmed, aiMode, report, aiConfig, controller.signal)
+        .aiRewrite(trimmed, aiMode, reportRef.current, aiConfig, controller.signal, undefined, undefined, { isAuto: true })
         .then((res) => {
           if (controller.signal.aborted || aiBusyRef.current) return;
           setAiPreview(res.rewritten);
@@ -547,7 +552,10 @@ export function useOverlayController(): OverlayController {
           }
         })
         .finally(() => {
-          if (autoAiAbortRef.current === controller) autoAiAbortRef.current = null;
+          if (autoAiAbortRef.current === controller) {
+            autoAiAbortRef.current = null;
+            autoAiInFlightRef.current = false;
+          }
         });
     }, 1800);
 
@@ -555,14 +563,19 @@ export function useOverlayController(): OverlayController {
       clearTimeout(timer);
       autoAiAbortRef.current?.abort();
       autoAiAbortRef.current = null;
+      if (autoAiInFlightRef.current) {
+        autoAiInFlightRef.current = false;
+        void procabBackend.cancelAiRewrite();
+      }
     };
-  }, [analyzedPrompt, aiConfig, aiMode, boxActive, isDesktop, overlayConfig.autoLocalAi, report, stage]);
+  }, [analyzedPrompt, aiConfig, aiMode, boxActive, isDesktop, overlayConfig.autoLocalAi]);
 
   const handleCancelAi = useCallback(() => {
     aiAbortRef.current?.abort();
     aiAbortRef.current = null;
     autoAiAbortRef.current?.abort();
     autoAiAbortRef.current = null;
+    autoAiInFlightRef.current = false;
     void procabBackend.cancelAiRewrite();
     setAiBusy(false);
     setAiStreaming(false);
@@ -577,6 +590,7 @@ export function useOverlayController(): OverlayController {
     if (!prompt.trim()) return;
     autoAiAbortRef.current?.abort();
     autoAiAbortRef.current = null;
+    autoAiInFlightRef.current = false;
     const controller = new AbortController();
     aiAbortRef.current = controller;
     setAiBusy(true);

@@ -178,11 +178,12 @@ export const procabBackend = {
     signal?: AbortSignal,
     onToken?: (partialText: string) => void,
     profile?: Partial<PromptContextProfile>,
+    opts?: { isAuto?: boolean },
   ): Promise<AiRewriteResult> {
     if (window.procabApi) {
       const unsub = onToken ? window.procabApi.onAiStream(onToken) : null;
       try {
-        return await window.procabApi.aiRewrite({ prompt, mode, report, profile });
+        return await window.procabApi.aiRewrite({ prompt, mode, report, profile, ...(opts?.isAuto ? { isAuto: true } : {}) });
       } finally {
         unsub?.();
       }

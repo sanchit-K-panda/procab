@@ -111,11 +111,15 @@ const EXTRA_STRENGTH_SPECS: readonly {
 ];
 
 const TASK_SIGNALS: readonly (readonly [TaskType, RegExp])[] = [
+  [
+    "planning",
+    /\b(?:remaining work|what(?:'s| is) (?:left|missing|remaining)|what (?:all )?(?:features? )?(?:are missing|(?:we |i )?(?:can |should )?(?:add|improve|build|do))|gap analysis|roadmap|feature parity|match(?:ing)? the func?t(?:ion|on)ality|next steps?)\b/i,
+  ],
   ["bug_fix", /\b(?:fix|bug|error|crash(?:es|ing|ed)?|exception|traceback|stack trace|broken|fail(?:s|ing|ed)?|doesn'?t work|isn'?t working|not working|stopped working|freezes?|wrong)\b/i],
   ["refactor", /\b(?:refactor|clean up|simplify|restructure|rename|extract|decouple|modularize|flatten|dead code|readable)\b/i],
   ["performance", /\b(?:fast(?:er)?|slow(?:ly)?|latency|p95|p99|memory|ram|cpu|oom|optimize|profile|benchmark|lag|freeze|throughput)\b/i],
   ["testing", /\b(?:test|tests|unit test|integration|pytest|unittest|jest|vitest|fuzz|property|coverage|mock|fake|regression|verify)\b/i],
-  ["planning", /\b(?:remaining work|what(?:'s| is) (?:left|missing|remaining)|what (?:all )?(?:we |i )?(?:can |should )?(?:add|improve|build|do)|gap analysis|roadmap|audit|compare|review|feature parity|match(?:ing)? the func?t(?:ion|on)ality|next steps?)\b/i],
+  ["planning", /\b(?:audit|compare|review)\b/i],
   ["architecture", /\b(?:architect(?:ure)?|design|schema|database|api|endpoint|system|microservice|queue|cache|scale|scalable|migration)\b/i],
   ["feature", /\b(?:build|create|add|implement|write|make|generate|develop|support|scaffold)\b/i],
 ];
@@ -251,15 +255,19 @@ export class VocabIndex {
   }
 }
 
-const GIBBERISH_MASH_RE = /(?:asdf|sdfg|dfgh|fghj|ghjk|hjkl|lkjf|kjfd|jfds|fdsa|dslf|lfkj|adsl|dalf|sjfe|jfla)/i;
+const GIBBERISH_MASH_RE = /(?:asdf|sdfg|dfgh|fghj|ghjk|hjkl|lkjf|kjfd|jfds|fdsa|dslf|lfkj|adsl|dalf|sjfe|jfla|qwerty|qwer|zxcv|uiop)/i;
+const REPEAT_CHAR_RE = /(.)\1{3,}/i;
 
-function isGibberishToken(word: string): boolean {
-  if (word.length < 5) return false;
+function isGibberishToken(word: string, spell?: SpellChecker): boolean {
+  if (word.length < 4) return false;
   if (/[a-z][A-Z]/.test(word)) return false;
-  if (word.length >= 6 && /[bcdfghjklmnpqrstvwxyz]{5,}/i.test(word)) return true;
-  if (word.length >= 6 && GIBBERISH_MASH_RE.test(word)) return true;
+  if (spell && spell.isCorrect(word)) return false;
+  if (REPEAT_CHAR_RE.test(word)) return true;
+  if (word.length >= 4 && GIBBERISH_MASH_RE.test(word)) return true;
   const vowels = (word.match(/[aeiouy]/gi) ?? []).length;
-  return word.length >= 7 && vowels / word.length < 0.16;
+  if (word.length >= 4 && vowels === 0) return true;
+  if (word.length >= 6 && /[bcdfghjklmnpqrstvwxyz]{6,}/i.test(word)) return true;
+  return word.length >= 7 && vowels / word.length < 0.14;
 }
 
 /** Detects keyboard mash or unintelligible text so scoring and AI rewrites never treat it as a valid prompt. */
@@ -269,10 +277,10 @@ export function looksLikeGibberish(text: string, spell?: SpellChecker): boolean 
   const words = unmasked.match(/[A-Za-z]{3,}/g) ?? [];
   if (words.length === 0) return false;
 
-  const mashHits = words.filter(isGibberishToken).length;
+  const mashHits = words.filter((w) => isGibberishToken(w, spell)).length;
   if (words.length === 1) {
     const only = words[0] ?? "";
-    return only.length >= 16 && isGibberishToken(only);
+    return only.length >= 8 && isGibberishToken(only, spell);
   }
   if (mashHits > 0 && mashHits / words.length >= 0.45) return true;
 
@@ -289,20 +297,40 @@ export function estimateTokens(text: string): number {
   return Math.max(1, Math.ceil(trimmed.length / 4));
 }
 
+const SECTION_HEADING_LINE_RE =
+  /^(?:[ \t]*)(?:#{1,6}[ \t]+|\*\*)?(?:constraints|verification|output format|reproduction|expected)(?:\s*:|\*\*|\s*$)/i;
+
+function maskFencedOnly(text: string): string {
+  const fenced = findMaskedRanges(text).filter((r) => {
+    const head = text.slice(r.start, r.start + 3);
+    return head === "```" || head === "~~~";
+  });
+  return blankMaskedRanges(text, fenced);
+}
+
 export function splitPromptSections(text: string): { readonly primary: string; readonly trailingSections: string } {
-  const match = /\r?\n\s*(?:###\s+)?(?:constraints|verification|output format|reproduction)\b/i.exec(text);
-  if (match && match.index > 0) {
-    const primary = text.slice(0, match.index).trim();
-    const trailingSections = text.slice(match.index).trim();
-    if (primary.length >= 12 && trailingSections.length > 0) {
-      return { primary, trailingSections };
+  const masked = maskFencedOnly(text);
+  const lines = masked.split(/\r?\n/);
+  let offset = 0;
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i] ?? "";
+    if (i > 0 && SECTION_HEADING_LINE_RE.test(line)) {
+      const primary = text.slice(0, offset).trim();
+      const trailingSections = text.slice(offset).trim();
+      if (primary.length >= 5 && trailingSections.length > 0) {
+        return { primary, trailingSections };
+      }
     }
+    offset += line.length;
+    if (text[offset] === "\r" && text[offset + 1] === "\n") offset += 2;
+    else if (text[offset] === "\n") offset += 1;
   }
   return { primary: text, trailingSections: "" };
 }
 
 export function detectTaskType(text: string): TaskType {
-  const { primary } = splitPromptSections(text);
+  const unmasked = blankMaskedRanges(text, findMaskedRanges(text));
+  const { primary } = splitPromptSections(unmasked);
   for (const [taskId, pattern] of TASK_SIGNALS) {
     if (pattern.test(primary)) return taskId;
   }

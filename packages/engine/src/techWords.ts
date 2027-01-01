@@ -43,6 +43,8 @@ export const TECH_WORDS: readonly string[] = [
   "pipelines", "artifact", "artifacts", "subagent", "subagents", "orchestrator", "toolchain", "toolchains",
   // Casual-but-valid prompt words
   "laggy", "jittery", "janky", "glitchy", "buggy", "flaky", "crashy", "ok", "okay", "vibe", "vibes", "lol", "tbh",
+  // Common C / build / system terms
+  "strcpy", "sprintf", "cppflags", "cxxflags", "buildscript", "lockscreen", "touchscreen", "passphrase", "xmlhttprequest", "sigsegv", "dbg", "npe",
   "imo", "btw", "fyi", "asap", "eta", "todo", "todos", "wip", "pr", "prs", "diff", "diffs", "lgtm", "nit", "nits",
   "ux", "ui", "ai", "ml", "llm", "llms", "gpu", "cpu", "ram", "ssd", "hdd", "os", "pc", "usb", "wifi", "url", "urls",
   "uri", "uris", "regex", "param", "params", "arg", "args", "var", "vars", "func", "funcs", "impl", "init", "src",

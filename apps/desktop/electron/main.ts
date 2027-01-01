@@ -496,9 +496,6 @@ function createOverlayWindow(): BrowserWindow {
     }, 350);
   });
 
-  win.on("focus", () => {
-    hideOverlayDockForStudio();
-  });
   win.on("close", (event) => {
     if (!isQuitting) {
       event.preventDefault();
@@ -815,10 +812,19 @@ function startUiaWatcher(resetFailures = false): void {
             : null;
         const isAiSurface = isCodingAgentSurface(meta, overlayConfig.allowedAgents);
         if (overlayConfig.codingAgentsOnly && !isAiSurface) {
+          lastFocusTarget = null;
           if (overlayBoxActive) {
             overlayBoxActive = false;
             emitOverlayState(true);
           }
+          overlayWindow?.webContents.send("procab:focus:changed", {
+            processName,
+            surfaceLabel,
+            fieldName,
+            text: "",
+            hwnd: 0,
+            rect: null,
+          });
           continue;
         }
         const normalizedText = isPlaceholderEcho(raw.text, fieldName) ? "" : raw.text;
@@ -1041,7 +1047,11 @@ function registerIpc(store: DesktopDb): void {
     const saved = store.setAiConfig(AiConfigSchema.parse(config));
     if (saved.provider === "ollama") {
       void warmOllamaModel(saved.ollamaUrl, saved.ollamaModel);
+    } else {
+      activeAiAbort?.abort();
+      activeAiAbort = null;
     }
+    emitOverlayState(true);
     return saved;
   });
 
@@ -1063,6 +1073,7 @@ function registerIpc(store: DesktopDb): void {
       const cur = store.getAiConfig();
       store.setAiConfig({ ...cur, provider: "ollama", ollamaUrl: url, ollamaModel: res.model });
       void warmOllamaModel(url, res.model);
+      emitOverlayState(true);
     }
     return res;
   });
@@ -1073,6 +1084,7 @@ function registerIpc(store: DesktopDb): void {
         prompt: z.string().min(1),
         mode: z.enum(["surgical", "concise", "structured_md", "structured_xml", "spec"]),
         report: z.any().nullable(),
+        isAuto: z.boolean().optional(),
         profile: z
           .object({
             stack: z.string().max(120).optional(),
@@ -1082,12 +1094,15 @@ function registerIpc(store: DesktopDb): void {
           .optional(),
       })
       .parse(payload);
+    const config = store.getAiConfig();
+    if (parsed.isAuto && config.provider !== "ollama") {
+      throw new Error("Auto-analysis is locked to local Ollama.");
+    }
     activeAiAbort?.abort();
     const controller = new AbortController();
     activeAiAbort = controller;
     let lastEmit = 0;
     try {
-      const config = store.getAiConfig();
       return await rewriteWithAi(
         parsed.prompt,
         parsed.mode as RewriteMode,
@@ -1133,7 +1148,7 @@ function registerIpc(store: DesktopDb): void {
         liveFocusWatch: z.boolean(),
         promptOnly: z.boolean(),
         codingAgentsOnly: z.boolean().default(overlayConfig.codingAgentsOnly),
-        allowedAgents: z.array(z.string().max(80)).max(60).default(overlayConfig.allowedAgents),
+        allowedAgents: z.array(z.string().max(256)).max(60).default(overlayConfig.allowedAgents),
         autoLocalAi: z.boolean().default(overlayConfig.autoLocalAi),
         launchAtLogin: z.boolean().default(overlayConfig.launchAtLogin),
         hotkey: z.string().min(1).max(64).default(overlayConfig.hotkey),
