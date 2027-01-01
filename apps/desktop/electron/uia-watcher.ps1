@@ -1,4 +1,4 @@
-﻿param(
+param(
   [int]$IgnorePid = 0,
   [int]$IntervalMs = 220
 )
