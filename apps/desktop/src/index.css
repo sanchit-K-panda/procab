@@ -278,31 +278,43 @@ body.overlay-mode #root {
 
 /* CodeMirror Merge Diff View */
 .cm-mergeView {
-  height: 100%;
+  width: 100%;
   overflow: hidden;
 }
 
 .cm-mergeViewEditors {
-  height: 100%;
+  align-items: stretch;
 }
 
 .cm-mergeViewEditor {
   background: var(--paper-bright);
-  border: 2px solid var(--ink);
   overflow: hidden;
 }
 
-.cm-changedLine {
-  background: rgba(230, 30, 20, 0.07) !important;
+.cm-mergeViewEditor:first-child {
+  border-right: 2px solid var(--ink);
+}
+
+.cm-merge-a .cm-changedLine {
+  background: rgba(230, 30, 20, 0.08) !important;
+}
+
+.cm-merge-a .cm-changedText {
+  background: rgba(230, 30, 20, 0.22) !important;
+  font-weight: 700;
+}
+
+.cm-merge-b .cm-changedLine {
+  background: rgba(22, 163, 74, 0.09) !important;
+}
+
+.cm-merge-b .cm-changedText {
+  background: rgba(22, 163, 74, 0.24) !important;
+  font-weight: 700;
 }
 
 .cm-deletedChunk {
   background: rgba(13, 13, 13, 0.09) !important;
-}
-
-.cm-changedText {
-  background: rgba(230, 30, 20, 0.22) !important;
-  font-weight: 700;
 }
 
 .tok-heading {

@@ -38,7 +38,7 @@ export type NewVocabEntryInput = z.infer<typeof NewVocabEntryInputSchema>;
 
 export type DiagnosticCategory = "vocab" | "ambiguous" | "filler" | "structure" | "strength" | "spelling";
 export type DiagnosticSeverity = "error" | "warning" | "info" | "positive";
-export type TaskType = "bug_fix" | "refactor" | "performance" | "testing" | "architecture" | "feature" | "general";
+export type TaskType = "bug_fix" | "refactor" | "performance" | "testing" | "architecture" | "planning" | "feature" | "general";
 export type RewriteMode = "surgical" | "concise" | "structured_md" | "structured_xml" | "spec";
 export type TargetAgent = "auto" | "antigravity" | "cursor" | "claude_code" | "chatgpt" | "copilot";
 export type AudienceLevel = "beginner" | "pro";
@@ -178,6 +178,7 @@ export type AiRewriteResult = z.infer<typeof AiRewriteResultSchema> & {
   readonly model: string;
   readonly provider: "ollama" | "openai_compat";
   readonly elapsedMs: number;
+  readonly warnings?: readonly string[];
 };
 
 export interface HistoryItem {

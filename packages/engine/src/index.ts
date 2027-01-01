@@ -54,6 +54,7 @@ export { blankMaskedRanges, findMaskedRanges, isOverlappingMasked, tokenizeUnmas
 export { cleanReplacementTerm, lightStem, matchCase, normalizePhrase, normalizeToken, similarityRatio, slugify } from "./stem";
 export {
   AiClientError,
+  auditRewriteOutput,
   buildProcabModelfile,
   chooseOllamaModel,
   classifyOllamaModel,

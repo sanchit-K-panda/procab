@@ -149,7 +149,7 @@ export function formatCompactLocalContext(brief: PromptIntentBrief): string {
     parts.push(`Tech terms to apply: ${swaps}`);
   }
   if (brief.missingGuardrails.length > 0) {
-    parts.push(`Add concise placeholders if missing: ${brief.missingGuardrails.slice(0, 2).join(", ")}`);
+    parts.push(`Missing details (do not invent): ${brief.missingGuardrails.slice(0, 2).join(", ")}`);
   }
   return parts.join(" | ");
 }

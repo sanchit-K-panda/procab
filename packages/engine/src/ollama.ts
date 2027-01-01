@@ -1,4 +1,6 @@
+import { detectTaskType, splitPromptSections } from "./analyzer";
 import { extractPromptIntent, formatCloudIntentContext, formatCompactLocalContext } from "./intent";
+import { similarityRatio } from "./stem";
 import {
   AiRewriteResultSchema,
   type AiConfig,
@@ -107,12 +109,12 @@ const MODE_INSTRUCTIONS: Readonly<Record<RewriteMode, string>> = {
 export const PROCAB_LOCAL_SYSTEM_PROMPT = [
   "You are Procab, a senior software architect who upgrades rough developer and vibe-coder prompts into precise instructions for AI coding agents.",
   "STRICT RULES:",
-  "1. Output ONLY the upgraded coding prompt — zero greetings, labels, quotes, or commentary.",
-  "2. NEVER do English-literature paraphrasing or swap casual words for fancy synonyms (e.g., NEVER turn 'huge bug' into 'significant bug' or 'long time' into 'extended period').",
-  "3. ALWAYS translate vague thoughts into exact software engineering terminology (e.g., race condition, idempotency, cursor pagination, guard clauses, minimal diff, scope lock, Web Worker, RBAC, boundary tests).",
-  "4. Lead with a direct imperative verb (Diagnose, Refactor, Implement, Optimize, Audit). Cut conversational filler ('ok so', 'please', 'maybe') and fix spelling.",
-  "5. Preserve every code block, `symbol`, file path, CLI command, and URL verbatim. Never answer the prompt itself.",
-  "6. When critical details are missing (target file, exact error, verification command), add a short concrete guardrail or <placeholder> instead of inventing fake facts.",
+  "1. Output ONLY the upgraded coding prompt. No greetings, labels, quotes, or commentary.",
+  "2. Preserve the user's exact task type and goal. Keep planning, audit, and roadmap questions as planning, audit, or roadmap requests. Never turn an open question into an 'Implement' command.",
+  "3. NEVER invent unmentioned features, APIs, libraries, or file uploads, and NEVER output literal '<placeholder>'.",
+  "4. Preserve every code block, `symbol`, file path, CLI command, URL, and existing section block (such as Constraints, Verification, Expected/Actual) verbatim.",
+  "5. Use exact software engineering terminology where it fits the user's intent, lead with a clear imperative verb (List, Audit, Diagnose, Refactor, Implement, Optimize), cut conversational filler ('ok so', 'please', 'maybe'), and fix spelling.",
+  "6. Never answer the prompt itself.",
 ].join("\n");
 
 interface FewShotPair {
@@ -120,7 +122,7 @@ interface FewShotPair {
   readonly assistant: string;
 }
 
-const LOCAL_FEW_SHOTS: Readonly<Record<"bug" | "build" | "refine", readonly FewShotPair[]>> = {
+const LOCAL_FEW_SHOTS: Readonly<Record<"bug" | "build" | "plan" | "refine", readonly FewShotPair[]>> = {
   bug: [
     {
       user: "<raw_prompt>\nfix the login button its broken and freezes the ui when clicking twice\n</raw_prompt>",
@@ -131,6 +133,18 @@ const LOCAL_FEW_SHOTS: Readonly<Record<"bug" | "build" | "refine", readonly FewS
       user: "<raw_prompt>\nhey my checkout api crashes when two requests hit at the same time fix it without breaking anything\n</raw_prompt>",
       assistant:
         "Diagnose and fix the race condition in `<checkout-endpoint>` under concurrent requests. Enforce atomic database updates or locking with explicit error handling, apply a minimal diff preserving existing API contracts, and add a concurrency regression test.",
+    },
+  ],
+  plan: [
+    {
+      user: "<raw_prompt>\nso lets look at what is left to finish in this app and what we can improve to match the reference tool\n</raw_prompt>",
+      assistant:
+        "Audit the app codebase to identify remaining work and missing features needed to reach parity with the reference tool. Group findings by priority with concrete file references and tradeoffs, without modifying code.",
+    },
+    {
+      user: "<raw_prompt>\nwhat all features are missing in our editor right now compared to another editor\n</raw_prompt>",
+      assistant:
+        "Run a gap analysis comparing the current editor against the target feature set. List missing capabilities, partially wired behavior, and recommended next slices ranked by impact and effort.",
     },
   ],
   build: [
@@ -161,6 +175,7 @@ const LOCAL_FEW_SHOTS: Readonly<Record<"bug" | "build" | "refine", readonly FewS
 
 function selectLocalFewShots(taskType: TaskType): readonly FewShotPair[] {
   if (taskType === "bug_fix") return LOCAL_FEW_SHOTS.bug;
+  if (taskType === "planning" || taskType === "general") return LOCAL_FEW_SHOTS.plan;
   if (taskType === "refactor" || taskType === "performance" || taskType === "testing") {
     return LOCAL_FEW_SHOTS.refine;
   }
@@ -245,6 +260,98 @@ export function cleanRewriteText(raw: string): string {
   const quoted = /^"([\s\S]*)"$/.exec(text) ?? /^“([\s\S]*)”$/.exec(text);
   if (quoted?.[1] && !quoted[1].includes('"')) text = quoted[1].trim();
   return text;
+}
+
+const LITERAL_PLACEHOLDER_RE = /<\s*(?:placeholder|todo|insert[^>\n]{0,20}|your[- _][^>\n]{0,20})\s*>/i;
+
+const SECTION_MARKERS: readonly (readonly [string, RegExp])[] = [
+  ["Constraints", /(?:^|\n)\s*(?:###\s+)?constraints\s*:?/i],
+  ["Verification", /(?:^|\n)\s*(?:###\s+)?verification\s*:?/i],
+  ["Expected/Actual", /\bexpected\s*:/i],
+];
+
+const HIGH_SPECIFICITY_TERMS: readonly string[] = [
+  "upload",
+  "api",
+  "stripe",
+  "payment",
+  "billing",
+  "oauth",
+  "database",
+  "postgres",
+  "sqlite",
+  "redis",
+  "docker",
+  "kubernetes",
+  "graphql",
+  "webhook",
+  "email",
+  "notification",
+  "login",
+  "signup",
+];
+
+const AUDIT_STOPWORDS = new Set([
+  "with", "that", "this", "from", "what", "when", "where", "which", "your", "have",
+  "will", "would", "could", "should", "into", "over", "also", "just", "some", "more",
+  "then", "than", "lets", "start", "work", "terms", "needs", "done", "make", "sure",
+  "good", "nice", "like", "very", "want", "need", "help", "please", "code", "app",
+]);
+
+function contentTokens(text: string): string[] {
+  return [...new Set((text.toLowerCase().match(/[a-z]{4,}/g) ?? []).filter((w) => !AUDIT_STOPWORDS.has(w)))];
+}
+
+function tokenMatches(needle: string, haystack: readonly string[]): boolean {
+  return haystack.some(
+    (h) => h === needle || (h.length >= 5 && needle.length >= 5 && similarityRatio(needle, h) >= 0.72),
+  );
+}
+
+/** Deterministic post-rewrite guard that flags literal placeholders, dropped sections, intent flips, or hallucinated terms. */
+export function auditRewriteOutput(original: string, rewritten: string): string[] {
+  const warnings: string[] = [];
+
+  if (LITERAL_PLACEHOLDER_RE.test(rewritten) && !LITERAL_PLACEHOLDER_RE.test(original)) {
+    warnings.push("Output contains a literal placeholder instead of your prompt details.");
+  }
+
+  const dropped: string[] = [];
+  for (const [label, re] of SECTION_MARKERS) {
+    if (re.test(original) && !new RegExp(label === "Expected/Actual" ? "expected" : label, "i").test(rewritten)) {
+      dropped.push(label);
+    }
+  }
+  if (dropped.length > 0) {
+    warnings.push(`Dropped existing section(s): ${dropped.join(", ")}.`);
+  }
+
+  const origTask = detectTaskType(original);
+  if (
+    origTask === "planning" &&
+    /^\s*(?:implement|build|create)\b/i.test(rewritten) &&
+    !/^\s*(?:implement|build|create)\b/i.test(original)
+  ) {
+    warnings.push("Turned a planning or audit request into a build command.");
+  }
+
+  const invented = HIGH_SPECIFICITY_TERMS.filter(
+    (term) => new RegExp(`\\b${term}s?\\b`, "i").test(rewritten) && !new RegExp(`\\b${term}s?\\b`, "i").test(original),
+  );
+  if (invented.length > 0) {
+    warnings.push(`Added unmentioned concept(s): ${invented.slice(0, 4).join(", ")}.`);
+  }
+
+  const origTokens = contentTokens(splitPromptSections(original).primary);
+  const outTokens = contentTokens(rewritten);
+  if (origTokens.length >= 6 && outTokens.length > 0) {
+    const kept = origTokens.filter((t) => tokenMatches(t, outTokens)).length;
+    if (kept / origTokens.length < 0.3) {
+      warnings.push("Output drifted far from your original draft.");
+    }
+  }
+
+  return warnings;
 }
 
 /** Accepts either the JSON contract or a plain-text rewrite and returns a validated result body. */
@@ -596,7 +703,9 @@ export async function rewriteWithAi(
       }
 
       const url = `${config.ollamaUrl.replace(/\/+$/, "")}/api/chat`;
-      const { numPredict, numCtx } = ollamaLimits(prompt);
+      const preparedPrompt = report?.rewrittenPrompt?.trim() ? report.rewrittenPrompt : prompt;
+      const { primary: bodyToRewrite, trailingSections } = splitPromptSections(preparedPrompt);
+      const { numPredict, numCtx } = ollamaLimits(bodyToRewrite);
       const fewShots = selectLocalFewShots(brief.taskType);
       const compactContext = formatCompactLocalContext(brief);
 
@@ -609,7 +718,7 @@ export async function rewriteWithAi(
       }
       messages.push({
         role: "user",
-        content: `[Context: ${compactContext}]\n<raw_prompt>\n${prompt}\n</raw_prompt>`,
+        content: `[Context: ${compactContext}]\n<raw_prompt>\n${bodyToRewrite}\n</raw_prompt>`,
       });
 
       const bodyPayload: Record<string, unknown> = {
@@ -645,6 +754,10 @@ export async function rewriteWithAi(
       }
       const content = await readOllamaContent(resp, dog, onToken);
       const interpreted = interpretModelOutput(content);
+      const finalRewritten = trailingSections
+        ? `${interpreted.rewritten.trimEnd()}\n\n${trailingSections}`
+        : interpreted.rewritten;
+      const warnings = auditRewriteOutput(prompt, finalRewritten);
       // Surface deterministic Tier-1 upgrades alongside local rewrites so beginners see WHY terms improved!
       const fallbackChanges =
         interpreted.changes.length > 0
@@ -655,17 +768,20 @@ export async function rewriteWithAi(
               why: u.why,
             }));
       const fallbackSummary =
-        interpreted.summary ||
-        (brief.inferredStack.length > 0
-          ? `Upgraded for ${brief.taskLabel} (${brief.inferredStack.slice(0, 3).join(", ")}) with sharper engineering terms.`
-          : `Upgraded ${brief.taskLabel.toLowerCase()} prompt into direct, verifiable coding instructions.`);
+        warnings.length > 0
+          ? ""
+          : interpreted.summary ||
+            (brief.inferredStack.length > 0
+              ? `Upgraded for ${brief.taskLabel} (${brief.inferredStack.slice(0, 3).join(", ")}) with sharper engineering terms.`
+              : `Upgraded ${brief.taskLabel.toLowerCase()} prompt into direct, verifiable coding instructions.`);
       return {
-        rewritten: interpreted.rewritten,
+        rewritten: finalRewritten,
         summary: fallbackSummary,
         changes: fallbackChanges,
         model: config.ollamaModel,
         provider: "ollama",
         elapsedMs: elapsed(),
+        ...(warnings.length > 0 ? { warnings } : {}),
       };
     }
 
@@ -708,8 +824,10 @@ export async function rewriteWithAi(
     if (onToken && parsed.data.rewritten) {
       onToken(parsed.data.rewritten);
     }
+    const warnings = auditRewriteOutput(prompt, parsed.data.rewritten);
     return {
       ...parsed.data,
+      ...(warnings.length > 0 ? { summary: "", warnings } : {}),
       model: config.apiModel,
       provider: "openai_compat",
       elapsedMs: elapsed(),

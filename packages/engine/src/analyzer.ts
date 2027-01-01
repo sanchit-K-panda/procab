@@ -115,6 +115,7 @@ const TASK_SIGNALS: readonly (readonly [TaskType, RegExp])[] = [
   ["refactor", /\b(?:refactor|clean up|simplify|restructure|rename|extract|decouple|modularize|flatten|dead code|readable)\b/i],
   ["performance", /\b(?:fast(?:er)?|slow(?:ly)?|latency|p95|p99|memory|ram|cpu|oom|optimize|profile|benchmark|lag|freeze|throughput)\b/i],
   ["testing", /\b(?:test|tests|unit test|integration|pytest|unittest|jest|vitest|fuzz|property|coverage|mock|fake|regression|verify)\b/i],
+  ["planning", /\b(?:remaining work|what(?:'s| is) (?:left|missing|remaining)|what (?:all )?(?:we |i )?(?:can |should )?(?:add|improve|build|do)|gap analysis|roadmap|audit|compare|review|feature parity|match(?:ing)? the func?t(?:ion|on)ality|next steps?)\b/i],
   ["architecture", /\b(?:architect(?:ure)?|design|schema|database|api|endpoint|system|microservice|queue|cache|scale|scalable|migration)\b/i],
   ["feature", /\b(?:build|create|add|implement|write|make|generate|develop|support|scaffold)\b/i],
 ];
@@ -125,6 +126,7 @@ const TASK_LABELS: Readonly<Record<TaskType, string>> = {
   performance: "Performance",
   testing: "Testing",
   architecture: "Architecture / Design",
+  planning: "Review / Planning",
   feature: "Feature / Build",
   general: "General",
 };
@@ -255,9 +257,22 @@ export function estimateTokens(text: string): number {
   return Math.max(1, Math.ceil(trimmed.length / 4));
 }
 
+export function splitPromptSections(text: string): { readonly primary: string; readonly trailingSections: string } {
+  const match = /\r?\n\s*(?:###\s+)?(?:constraints|verification|output format|reproduction)\b/i.exec(text);
+  if (match && match.index > 0) {
+    const primary = text.slice(0, match.index).trim();
+    const trailingSections = text.slice(match.index).trim();
+    if (primary.length >= 12 && trailingSections.length > 0) {
+      return { primary, trailingSections };
+    }
+  }
+  return { primary: text, trailingSections: "" };
+}
+
 export function detectTaskType(text: string): TaskType {
+  const { primary } = splitPromptSections(text);
   for (const [taskId, pattern] of TASK_SIGNALS) {
-    if (pattern.test(text)) return taskId;
+    if (pattern.test(primary)) return taskId;
   }
   return "general";
 }

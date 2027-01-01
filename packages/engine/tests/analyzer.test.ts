@@ -188,4 +188,18 @@ describe("analyzePrompt", () => {
     const res = analyzePrompt(prompt, index);
     expect(res.diagnostics.some((d) => d.ruleId === "ambig-clean")).toBe(false);
   });
+
+  it("classifies exploratory roadmap prompts as planning even with appended checklist blocks", () => {
+    const raw =
+      "so lets start with the remaining work that is remaining for prrocab studio what all we can add or improve in the app to match the fuctonality of grammerly in terms of our features";
+    expect(analyzePrompt(raw, index).taskType).toBe("planning");
+
+    const withChecklist =
+      raw +
+      "\n\nConstraints:\n- Minimal diff; keep unrelated code unchanged.\n- Non-goals: \n\nVerification:\n- Add tests covering the main path and boundary cases, and run the test suite.";
+    expect(analyzePrompt(withChecklist, index).taskType).toBe("planning");
+
+    expect(analyzePrompt("Add a search bar with debounce to the header", index).taskType).toBe("feature");
+    expect(analyzePrompt("Write unit tests for parseConfig covering empty input", index).taskType).toBe("testing");
+  });
 });

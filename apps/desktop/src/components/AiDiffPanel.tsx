@@ -170,26 +170,42 @@ export function AiDiffPanel({
 
           {!loading && result && (
             <div className="flex flex-col gap-4">
-              {result.summary && (
-                <div className="brutal-card-sm rounded-2xl bg-white px-4 py-2.5 text-xs font-semibold text-[var(--ink-soft)]">
-                  <span className="mr-2 rounded-full bg-[#16A34A] px-2 py-0.5 font-mono text-[9.5px] font-black uppercase text-white">
-                    WHY IT&apos;S BETTER
-                  </span>
-                  {result.summary}
+              {result.warnings && result.warnings.length > 0 ? (
+                <div className="flex flex-col gap-1.5 rounded-2xl border-2 border-[var(--ink)] bg-[#FFD600]/25 px-4 py-3 text-xs font-semibold text-[var(--ink)] shadow-[3px_3px_0px_#0D0D0D]">
+                  <div className="flex items-center gap-2">
+                    <AlertCircle className="h-4 w-4 shrink-0 text-[var(--red)]" />
+                    <span className="rounded-full border border-[var(--ink)] bg-[#FFD600] px-2 py-0.5 font-mono text-[9.5px] font-black uppercase text-[#0D0D0D]">
+                      REVIEW BEFORE APPLYING
+                    </span>
+                  </div>
+                  <ul className="list-disc space-y-0.5 pl-5 text-[11.5px] text-[var(--ink-soft)]">
+                    {result.warnings.map((w, idx) => (
+                      <li key={idx}>{w}</li>
+                    ))}
+                  </ul>
                 </div>
+              ) : (
+                result.summary && (
+                  <div className="brutal-card-sm rounded-2xl bg-white px-4 py-2.5 text-xs font-semibold text-[var(--ink-soft)]">
+                    <span className="mr-2 rounded-full bg-[#16A34A] px-2 py-0.5 font-mono text-[9.5px] font-black uppercase text-white">
+                      WHY IT&apos;S BETTER
+                    </span>
+                    {result.summary}
+                  </div>
+                )
               )}
 
               <div className="grid grid-cols-2 gap-3 font-mono text-[10.5px] font-black uppercase tracking-widest">
                 <div className="rounded-xl border-2 border-[var(--ink)] bg-[var(--paper-dim)] px-3 py-1 text-[var(--ink)]">
                   BEFORE (YOUR DRAFT)
                 </div>
-                <div className="rounded-xl border-2 border-[var(--ink)] bg-[var(--red)] px-3 py-1 text-white">
+                <div className="rounded-xl border-2 border-[var(--ink)] bg-[#16A34A] px-3 py-1 text-white">
                   AFTER (ENGINEERED PROMPT)
                 </div>
               </div>
               <div
                 ref={containerRef}
-                className="min-h-[200px] max-h-[320px] overflow-auto rounded-2xl border-[2.5px] border-[var(--ink)] bg-white shadow-[4px_4px_0px_#0D0D0D]"
+                className="max-h-[340px] overflow-auto rounded-2xl border-[2.5px] border-[var(--ink)] bg-white shadow-[4px_4px_0px_#0D0D0D]"
               />
 
               {result.changes.length > 0 && (

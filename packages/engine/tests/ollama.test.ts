@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   AiClientError,
+  auditRewriteOutput,
   buildProcabModelfile,
   chooseOllamaModel,
   classifyOllamaModel,
@@ -279,5 +280,88 @@ describe("Engine 2 & 3 — model classification, Modelfile, and few-shot steerin
     expect(body.options.temperature).toBe(0.1);
     expect(body.options.top_p).toBe(0.15);
     expect(body.messages.length).toBe(6);
+  });
+
+  it("preserves planning intent in local prompt and flags literal placeholders or drift", async () => {
+    const raw =
+      "so lets start with the remaining work that is remaining for prrocab studio what all we can add or improve in the app to match the fuctonality of grammerly in terms of our features";
+    const fetchMock = vi.fn().mockResolvedValue(
+      new Response(
+        `${JSON.stringify({
+          message: {
+            content:
+              "Implement a feature to allow users to upload files, integrate with Grammarly's API for spell checking and grammar correction.",
+          },
+          done: true,
+        })}\n`,
+        { status: 200 },
+      ),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+    const out = await rewriteWithAi(raw, "surgical", { ...baseConfig, ollamaModel: "procab-coach:latest" });
+    const [, init] = fetchMock.mock.calls[0] as [string, { body: string }];
+    const body = JSON.parse(init.body) as {
+      messages: { role: string; content: string }[];
+    };
+    const systemText = body.messages[0]?.content ?? "";
+    const userText = body.messages[body.messages.length - 1]?.content ?? "";
+    const assistantShots = body.messages.filter((m) => m.role === "assistant").map((m) => m.content).join("\n");
+
+    expect(systemText).not.toContain("or <placeholder>");
+    expect(userText).not.toContain("Add concise placeholders if missing");
+    expect(assistantShots).not.toMatch(/^Implement\b/im);
+    expect(out.warnings?.length ?? 0).toBeGreaterThan(0);
+    expect(out.summary).toBe("");
+  });
+
+  it("re-attaches existing Constraints and Verification sections verbatim on local Ollama rewrites", async () => {
+    const raw =
+      "what all we can add or improve in the app to match grammarly features" +
+      "\n\nConstraints:\n- Minimal diff.\n\nVerification:\n- Run tests.";
+    const fetchMock = vi.fn().mockResolvedValue(
+      new Response(
+        `${JSON.stringify({
+          message: {
+            content: "Audit the app to list feature gaps and improvements needed to match Grammarly.",
+          },
+          done: true,
+        })}\n`,
+        { status: 200 },
+      ),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+    const out = await rewriteWithAi(raw, "surgical", { ...baseConfig, ollamaModel: "procab-coach:latest" });
+    const [, init] = fetchMock.mock.calls[0] as [string, { body: string }];
+    const body = JSON.parse(init.body) as { messages: { role: string; content: string }[] };
+    const sentUser = body.messages[body.messages.length - 1]?.content ?? "";
+    expect(sentUser).not.toContain("Constraints:");
+    expect(out.rewritten).toContain("Constraints:\n- Minimal diff.");
+    expect(out.rewritten).toContain("Verification:\n- Run tests.");
+    expect(out.warnings).toBeUndefined();
+  });
+});
+
+describe("auditRewriteOutput", () => {
+  it("flags literal placeholders, dropped sections, intent flips, and hallucinated terms", () => {
+    const raw =
+      "so lets start with the remaining work for prrocab studio what all we can add or improve to match grammarly features" +
+      "\n\nConstraints:\n- Minimal diff.\n\nVerification:\n- Run tests.";
+    const bad =
+      "Implement a <placeholder> to upload files and integrate with Grammarly's API.";
+    const warnings = auditRewriteOutput(raw, bad);
+    expect(warnings.some((w) => w.includes("placeholder"))).toBe(true);
+    expect(warnings.some((w) => w.includes("Constraints"))).toBe(true);
+    expect(warnings.some((w) => w.includes("planning or audit"))).toBe(true);
+    expect(warnings.some((w) => w.includes("upload"))).toBe(true);
+    expect(warnings.some((w) => w.includes("api"))).toBe(true);
+  });
+
+  it("returns no warnings for a faithful planning rewrite", () => {
+    const raw =
+      "so lets start with the remaining work for procab studio what all we can add or improve to match grammarly features" +
+      "\n\nConstraints:\n- Minimal diff.\n\nVerification:\n- Run tests.";
+    const good =
+      "Audit Procab Studio to list remaining work and feature improvements needed to match Grammarly.\n\nConstraints:\n- Minimal diff.\n\nVerification:\n- Run tests.";
+    expect(auditRewriteOutput(raw, good)).toEqual([]);
   });
 });
