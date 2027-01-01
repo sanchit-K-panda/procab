@@ -200,7 +200,7 @@ function buildCloudSystemPrompt(mode: RewriteMode, brief: PromptIntentBrief): st
     "1. NEVER do English-literature rephrasing (do NOT just swap casual words for fancy synonyms). Upgrade the prompt with real software engineering concepts, exact CS terms, explicit scope boundaries, and executable verification.",
     "2. Preserve every fenced code block, inline `code`, file path, symbol name, CLI command, and URL verbatim.",
     "3. Lead with a direct imperative verb, use positive target framing ('Use X' over bare 'Don't do Y'), cut polite padding/hedges, and fix spelling mistakes.",
-    "4. Do NOT answer or implement the prompt — ONLY rewrite the prompt itself.",
+    "4. Do NOT answer or implement the prompt. Only rewrite the prompt itself.",
     "5. Do NOT invent fake file names, fake metrics, or requirements the user didn't ask for; use concise `<specify ...>` placeholders ONLY for critical missing facts (such as target file or exact error).",
     `6. Mode: ${MODE_INSTRUCTIONS[mode]}`,
     `7. Explanations: ${explainStyle}`,
@@ -475,7 +475,7 @@ export function isRewriteCapable(name: string): boolean {
 
 /**
  * Pick the Ollama model that answers fast and accurately on a CPU laptop.
- * Prefers a custom `procab-coach` model first, then a fast 1–4B coder/instruct model, never reasoning/cloud/embed models.
+ * Prefers a custom `procab-coach` model first, then a fast 1 to 4B coder or instruct model, never reasoning, cloud, or embed models.
  */
 export function chooseOllamaModel(configured: string, installed: readonly string[]): string | null {
   if (installed.length === 0) return null;
@@ -761,7 +761,6 @@ export async function rewriteWithAi(
         ? `${interpreted.rewritten.trimEnd()}\n\n${trailingSections}`
         : interpreted.rewritten;
       const warnings = auditRewriteOutput(prompt, finalRewritten);
-      // Surface deterministic Tier-1 upgrades alongside local rewrites so beginners see WHY terms improved!
       const fallbackChanges =
         interpreted.changes.length > 0
           ? interpreted.changes
@@ -844,8 +843,8 @@ export async function rewriteWithAi(
     if (didTimeout()) {
       const hint =
         modelTier === "reasoning_slow"
-          ? ` "${config.ollamaModel}" is a slow reasoning model on CPU — switch to qwen2.5-coder:1.5b or build procab-coach in Settings.`
-          : " The model may still be loading — try again in a few seconds.";
+          ? ` "${config.ollamaModel}" is a slow reasoning model on CPU. Switch to qwen2.5-coder:1.5b or build procab-coach in Settings.`
+          : " The model may still be loading. Try again in a few seconds.";
       throw new AiClientError(
         config.provider === "ollama"
           ? `Local AI timed out.${hint}`

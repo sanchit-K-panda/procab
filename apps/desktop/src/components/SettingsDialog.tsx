@@ -245,7 +245,7 @@ export function SettingsDialog() {
               <div>
                 <div className="font-bold text-[var(--ink)]">Prompt-only filter</div>
                 <div className="text-[11px] text-[var(--ink-muted)]">
-                  Only flags AI/coding boxes or technical prompting — ignores search bars, URLs, JSON, and casual chats.
+                  Flags only AI and coding boxes or technical prompts. Ignores search bars, URLs, JSON, and casual chats.
                 </div>
               </div>
               <input
@@ -297,7 +297,7 @@ export function SettingsDialog() {
                 <span className="font-bold text-[var(--ink)]">Global Quick-Fix Hotkey</span>
                 {isDesktop && !hotkeyRegistered && (
                   <span className="rounded-full bg-[var(--red)] px-2 py-0.5 font-mono text-[9px] font-black uppercase text-white">
-                    Conflict — pick another
+                    Conflict. Pick another.
                   </span>
                 )}
               </div>
@@ -510,11 +510,11 @@ export function SettingsDialog() {
                         tier === "recommended"
                           ? " [Fast · Recommended]"
                           : tier === "reasoning_slow"
-                            ? " [Slow reasoning — avoid]"
+                            ? " [Slow reasoning, avoid]"
                             : tier === "cloud"
                               ? " [Cloud]"
                               : tier === "embedding"
-                                ? " [Embedding — incompatible]"
+                                ? " [Embedding, incompatible]"
                                 : "";
                       return (
                         <option key={m} value={m}>

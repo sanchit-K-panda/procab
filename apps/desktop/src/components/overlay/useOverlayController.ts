@@ -386,7 +386,7 @@ export function useOverlayController(): OverlayController {
       if (isDesktop && hasLiveTarget) {
         const ok = await procabBackend.applyInlineFix(next);
         if (!ok) {
-          setAiNote("COPIED — PRESS CTRL+V");
+          setAiNote("COPIED. PRESS CTRL+V");
         }
       }
     },
@@ -492,7 +492,7 @@ export function useOverlayController(): OverlayController {
         ? await procabBackend.replaceInBox(textToSend)
         : await procabBackend.pasteBackOverlay(textToSend);
       if (!ok) {
-        setAiNote("COPIED — PRESS CTRL+V");
+        setAiNote("COPIED. PRESS CTRL+V");
       }
     },
     [prompt, commitPrompt, isDesktop, hasLiveTarget],

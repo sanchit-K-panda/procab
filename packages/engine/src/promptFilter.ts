@@ -1,7 +1,7 @@
 /**
  * Pure filter deciding whether live text captured from another Windows app's
- * focused input box is a (technical) prompt worth coaching — avoiding noise
- * in URL bars, search boxes, passwords, raw JSON, or casual personal chats.
+ * focused input box is a coding-agent prompt worth coaching. It skips
+ * URL bars, search boxes, passwords, raw JSON, and casual chats.
  */
 export interface FocusMeta {
   readonly processName: string;
