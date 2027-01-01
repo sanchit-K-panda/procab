@@ -26,6 +26,9 @@ export interface OverlayConfig {
   clipboardWatch: boolean;
   liveFocusWatch: boolean;
   promptOnly: boolean;
+  codingAgentsOnly: boolean;
+  allowedAgents: string[];
+  autoLocalAi: boolean;
   launchAtLogin: boolean;
   hotkey: string;
   ignoredApps: string[];
@@ -48,6 +51,9 @@ const DEFAULT_OVERLAY_CONFIG: OverlayConfig = {
   clipboardWatch: true,
   liveFocusWatch: true,
   promptOnly: true,
+  codingAgentsOnly: true,
+  allowedAgents: [],
+  autoLocalAi: true,
   launchAtLogin: false,
   hotkey: DEFAULT_HOTKEY,
   ignoredApps: [],
@@ -444,11 +450,14 @@ export class DesktopDb {
 
   getOverlayConfig(): OverlayConfig {
     const raw = this.getRawSetting("overlay_config");
-    if (!raw) return { ...DEFAULT_OVERLAY_CONFIG, ignoredApps: [] };
+    if (!raw) return { ...DEFAULT_OVERLAY_CONFIG, allowedAgents: [], ignoredApps: [] };
     try {
       const parsed = JSON.parse(raw) as Partial<OverlayConfig>;
       const ignoredApps = Array.isArray(parsed.ignoredApps)
         ? [...new Set(parsed.ignoredApps.map((a) => String(a).trim().toLowerCase()).filter(Boolean))].slice(0, 60)
+        : [];
+      const allowedAgents = Array.isArray(parsed.allowedAgents)
+        ? [...new Set(parsed.allowedAgents.map((a) => String(a).trim().toLowerCase()).filter(Boolean))].slice(0, 60)
         : [];
       const hotkey =
         typeof parsed.hotkey === "string" && parsed.hotkey.trim().length > 0
@@ -466,13 +475,20 @@ export class DesktopDb {
             : DEFAULT_OVERLAY_CONFIG.liveFocusWatch,
         promptOnly:
           typeof parsed.promptOnly === "boolean" ? parsed.promptOnly : DEFAULT_OVERLAY_CONFIG.promptOnly,
+        codingAgentsOnly:
+          typeof parsed.codingAgentsOnly === "boolean"
+            ? parsed.codingAgentsOnly
+            : DEFAULT_OVERLAY_CONFIG.codingAgentsOnly,
+        allowedAgents,
+        autoLocalAi:
+          typeof parsed.autoLocalAi === "boolean" ? parsed.autoLocalAi : DEFAULT_OVERLAY_CONFIG.autoLocalAi,
         launchAtLogin:
           typeof parsed.launchAtLogin === "boolean" ? parsed.launchAtLogin : DEFAULT_OVERLAY_CONFIG.launchAtLogin,
         hotkey,
         ignoredApps,
       };
     } catch {
-      return { ...DEFAULT_OVERLAY_CONFIG, ignoredApps: [] };
+      return { ...DEFAULT_OVERLAY_CONFIG, allowedAgents: [], ignoredApps: [] };
     }
   }
 
@@ -482,6 +498,11 @@ export class DesktopDb {
       clipboardWatch: Boolean(config.clipboardWatch),
       liveFocusWatch: Boolean(config.liveFocusWatch),
       promptOnly: Boolean(config.promptOnly),
+      codingAgentsOnly: Boolean(config.codingAgentsOnly),
+      allowedAgents: [
+        ...new Set((config.allowedAgents ?? []).map((a) => String(a).trim().toLowerCase()).filter(Boolean)),
+      ].slice(0, 60),
+      autoLocalAi: Boolean(config.autoLocalAi),
       launchAtLogin: Boolean(config.launchAtLogin),
       hotkey: config.hotkey?.trim() || DEFAULT_OVERLAY_CONFIG.hotkey,
       ignoredApps: [

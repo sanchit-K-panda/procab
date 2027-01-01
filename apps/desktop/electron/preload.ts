@@ -18,6 +18,9 @@ export interface OverlayConfig {
   clipboardWatch: boolean;
   liveFocusWatch: boolean;
   promptOnly: boolean;
+  codingAgentsOnly: boolean;
+  allowedAgents: string[];
+  autoLocalAi: boolean;
   launchAtLogin: boolean;
   hotkey: string;
   ignoredApps: string[];

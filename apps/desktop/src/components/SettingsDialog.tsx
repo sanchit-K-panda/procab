@@ -41,6 +41,7 @@ export function SettingsDialog() {
   const [draft, setDraft] = useState(aiConfig);
   const [overlayDraft, setOverlayDraft] = useState(overlayConfig);
   const [ignoredInput, setIgnoredInput] = useState("");
+  const [allowedInput, setAllowedInput] = useState("");
   const [buildingModel, setBuildingModel] = useState(false);
 
   const selectedTier = classifyOllamaModel(draft.ollamaModel);
@@ -140,6 +141,106 @@ export function SettingsDialog() {
                 className="brutal-check shrink-0"
               />
             </label>
+            <label htmlFor="cfg-coding-agents-only" className="flex cursor-pointer items-center justify-between gap-3 border-t border-dashed border-[var(--ink)]/30 pt-2">
+              <div>
+                <div className="font-bold text-[var(--ink)]">Restrict live watch to coding agents only</div>
+                <div className="text-[11px] text-[var(--ink-muted)]">
+                  Tracks desktop IDEs and web coding agents (Claude, Replit, Lovable, v0, Bolt, ChatGPT, Gemini) via URL host and window title. Ignores WhatsApp, Discord, Gmail, and search bars.
+                </div>
+              </div>
+              <input
+                id="cfg-coding-agents-only"
+                name="cfg-coding-agents-only"
+                type="checkbox"
+                checked={overlayDraft.codingAgentsOnly}
+                onChange={(e) => setOverlayDraft({ ...overlayDraft, codingAgentsOnly: e.target.checked })}
+                className="brutal-check shrink-0"
+              />
+            </label>
+            <label htmlFor="cfg-auto-local-ai" className="flex cursor-pointer items-center justify-between gap-3 border-t border-dashed border-[var(--ink)]/30 pt-2">
+              <div>
+                <div className="font-bold text-[var(--ink)]">Auto-analyze with local Ollama on pause</div>
+                <div className="text-[11px] text-[var(--ink-muted)]">
+                  {draft.provider === "ollama"
+                    ? "Runs local Ollama quietly after a 1.8 s typing pause (5+ words). Never auto-replaces text."
+                    : "Locked off when using a cloud API or off mode so zero paid tokens burn automatically."}
+                </div>
+              </div>
+              <input
+                id="cfg-auto-local-ai"
+                name="cfg-auto-local-ai"
+                type="checkbox"
+                disabled={draft.provider !== "ollama"}
+                checked={draft.provider === "ollama" && overlayDraft.autoLocalAi}
+                onChange={(e) => setOverlayDraft({ ...overlayDraft, autoLocalAi: e.target.checked })}
+                className="brutal-check shrink-0 disabled:opacity-40"
+              />
+            </label>
+            <div className="flex flex-col gap-1.5 border-t border-dashed border-[var(--ink)]/30 pt-2">
+              <div className="font-bold text-[var(--ink)]">Custom Allowed Coding Agents / Domains</div>
+              <div className="text-[11px] text-[var(--ink-muted)]">
+                Add extra browser domains or app names (e.g. replit.com, ai.internal.corp).
+              </div>
+              <div className="flex gap-1.5">
+                <input
+                  value={allowedInput}
+                  onChange={(e) => setAllowedInput(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") {
+                      e.preventDefault();
+                      const clean = allowedInput.trim().toLowerCase();
+                      if (clean && !overlayDraft.allowedAgents.includes(clean)) {
+                        setOverlayDraft({ ...overlayDraft, allowedAgents: [...overlayDraft.allowedAgents, clean] });
+                      }
+                      setAllowedInput("");
+                    }
+                  }}
+                  placeholder="Add domain or app (e.g. internal-ai.corp)…"
+                  className="h-8 flex-1 border-2 border-[var(--ink)] bg-white px-2.5 font-mono text-[11px] font-semibold text-[var(--ink)] outline-none focus:border-[var(--red)]"
+                />
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="secondary"
+                  className="h-8 rounded-none px-2.5"
+                  onClick={() => {
+                    const clean = allowedInput.trim().toLowerCase();
+                    if (clean && !overlayDraft.allowedAgents.includes(clean)) {
+                      setOverlayDraft({ ...overlayDraft, allowedAgents: [...overlayDraft.allowedAgents, clean] });
+                    }
+                    setAllowedInput("");
+                  }}
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                  Allow
+                </Button>
+              </div>
+              {overlayDraft.allowedAgents.length > 0 && (
+                <div className="flex flex-wrap gap-1 pt-0.5">
+                  {overlayDraft.allowedAgents.map((agent) => (
+                    <span
+                      key={agent}
+                      className="inline-flex items-center gap-1 rounded-full border border-[var(--ink)] bg-[#16A34A]/15 px-2 py-0.5 font-mono text-[10px] font-bold lowercase text-[var(--ink)]"
+                    >
+                      {agent}
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setOverlayDraft({
+                            ...overlayDraft,
+                            allowedAgents: overlayDraft.allowedAgents.filter((x) => x !== agent),
+                          })
+                        }
+                        className="cursor-pointer text-[var(--ink-muted)] hover:text-[var(--red)]"
+                        aria-label={`Remove ${agent}`}
+                      >
+                        <X className="h-3 w-3" />
+                      </button>
+                    </span>
+                  ))}
+                </div>
+              )}
+            </div>
             <label htmlFor="cfg-prompt-only" className="flex cursor-pointer items-center justify-between gap-3 border-t border-dashed border-[var(--ink)]/30 pt-2">
               <div>
                 <div className="font-bold text-[var(--ink)]">Prompt-only filter</div>

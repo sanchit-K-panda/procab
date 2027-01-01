@@ -1,7 +1,9 @@
 import { describe, expect, it } from "vitest";
 import {
+  extractHostFromUrl,
   formatSurfaceLabel,
   isAiOrCodingSurface,
+  isCodingAgentSurface,
   isPlaceholderEcho,
   looksLikePrompt,
   looksLikeScreenDump,
@@ -127,5 +129,68 @@ describe("looksLikePrompt", () => {
     expect(isPlaceholderEcho("Message ChatGPT", "")).toBe(true);
     expect(isPlaceholderEcho("refactor this auth middleware with strict types", "Message input")).toBe(false);
     expect(isPlaceholderEcho("ask anything about oauth token rotation", "Message input")).toBe(false);
+  });
+
+  it("strictly allows coding agents via URL host, title, or custom allowlist and rejects generic browser chats", () => {
+    expect(extractHostFromUrl("https://www.replit.com/@sanchit/procab")).toBe("replit.com");
+    expect(extractHostFromUrl("lovable.dev/projects/123")).toBe("lovable.dev");
+    expect(extractHostFromUrl("chrome://settings")).toBe("");
+
+    expect(
+      isCodingAgentSurface({
+        processName: "chrome",
+        fieldName: "",
+        windowTitle: "My Dashboard - Google Chrome",
+        urlHost: "replit.com",
+      }),
+    ).toBe(true);
+    expect(
+      isCodingAgentSurface({
+        processName: "chrome",
+        fieldName: "",
+        windowTitle: "Untitled App - Google Chrome",
+        urlHost: "app.lovable.dev",
+      }),
+    ).toBe(true);
+    expect(
+      isCodingAgentSurface(
+        {
+          processName: "msedge",
+          fieldName: "Prompt",
+          windowTitle: "Internal Tool - Microsoft Edge",
+          urlHost: "ai.internal.corp",
+        },
+        ["internal.corp"],
+      ),
+    ).toBe(true);
+
+    // Reject generic web chats, search, and unrelated apps even if fieldName says "Message" or "Chat".
+    expect(
+      isCodingAgentSurface({
+        processName: "chrome",
+        fieldName: "Type a message",
+        windowTitle: "WhatsApp Web - Google Chrome",
+        urlHost: "web.whatsapp.com",
+      }),
+    ).toBe(false);
+    expect(
+      isCodingAgentSurface({
+        processName: "chrome",
+        fieldName: "Message #general",
+        windowTitle: "Discord - Google Chrome",
+        urlHost: "discord.com",
+      }),
+    ).toBe(false);
+    expect(
+      isCodingAgentSurface({
+        processName: "notepad",
+        fieldName: "Text Editor",
+        windowTitle: "notes.txt - Notepad",
+      }),
+    ).toBe(false);
+
+    expect(formatSurfaceLabel("chrome", "My App - Google Chrome", "replit.com")).toBe("REPLIT");
+    expect(formatSurfaceLabel("chrome", "Workspace", "lovable.dev")).toBe("LOVABLE");
+    expect(formatSurfaceLabel("chrome", "Chat - Google Chrome", "v0.dev")).toBe("V0");
   });
 });

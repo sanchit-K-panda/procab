@@ -130,10 +130,16 @@ describe("DesktopDb reliability", () => {
       clipboardWatch: true,
       liveFocusWatch: true,
       promptOnly: true,
+      codingAgentsOnly: true,
+      allowedAgents: ["Replit.com", "  ai.internal.corp ", "replit.com"],
+      autoLocalAi: true,
       launchAtLogin: true,
       hotkey: "CommandOrControl+Alt+Space",
       ignoredApps: ["Discord", "  whatsapp ", "discord"],
     });
+    expect(saved.codingAgentsOnly).toBe(true);
+    expect(saved.allowedAgents).toEqual(["replit.com", "ai.internal.corp"]);
+    expect(saved.autoLocalAi).toBe(true);
     expect(saved.launchAtLogin).toBe(true);
     expect(saved.hotkey).toBe("CommandOrControl+Alt+Space");
     expect(saved.ignoredApps).toEqual(["discord", "whatsapp"]);

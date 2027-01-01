@@ -73,8 +73,10 @@ export type { CloudProviderPreset, OllamaModelTier } from "./ollama";
 export { buildSpellingDiagnostics, collectVocabWords, createSpellChecker, editDistance, rankSuggestions } from "./spell";
 export type { SpellChecker } from "./spell";
 export {
+  extractHostFromUrl,
   formatSurfaceLabel,
   isAiOrCodingSurface,
+  isCodingAgentSurface,
   isIgnoredFieldMeta,
   isPlaceholderEcho,
   looksLikePrompt,

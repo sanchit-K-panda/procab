@@ -204,6 +204,11 @@ export const procabBackend = {
       clipboardWatch: typeof raw.clipboardWatch === "boolean" ? raw.clipboardWatch : true,
       liveFocusWatch: typeof raw.liveFocusWatch === "boolean" ? raw.liveFocusWatch : true,
       promptOnly: typeof raw.promptOnly === "boolean" ? raw.promptOnly : true,
+      codingAgentsOnly: typeof raw.codingAgentsOnly === "boolean" ? raw.codingAgentsOnly : true,
+      allowedAgents: Array.isArray(raw.allowedAgents)
+        ? [...new Set(raw.allowedAgents.map((a) => String(a).trim().toLowerCase()).filter(Boolean))]
+        : [],
+      autoLocalAi: typeof raw.autoLocalAi === "boolean" ? raw.autoLocalAi : true,
       launchAtLogin: typeof raw.launchAtLogin === "boolean" ? raw.launchAtLogin : false,
       hotkey: typeof raw.hotkey === "string" && raw.hotkey.trim() ? raw.hotkey.trim() : DEFAULT_OVERLAY_HOTKEY,
       ignoredApps: Array.isArray(raw.ignoredApps)
@@ -219,6 +224,9 @@ export const procabBackend = {
       clipboardWatch: Boolean(config.clipboardWatch),
       liveFocusWatch: Boolean(config.liveFocusWatch),
       promptOnly: Boolean(config.promptOnly),
+      codingAgentsOnly: Boolean(config.codingAgentsOnly),
+      allowedAgents: [...new Set((config.allowedAgents ?? []).map((a) => String(a).trim().toLowerCase()).filter(Boolean))],
+      autoLocalAi: Boolean(config.autoLocalAi),
       launchAtLogin: Boolean(config.launchAtLogin),
       hotkey: config.hotkey?.trim() || DEFAULT_OVERLAY_HOTKEY,
       ignoredApps: [...new Set((config.ignoredApps ?? []).map((a) => String(a).trim().toLowerCase()).filter(Boolean))],

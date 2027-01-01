@@ -47,6 +47,9 @@ export function useOverlayController(): OverlayController {
     clipboardWatch: true,
     liveFocusWatch: true,
     promptOnly: true,
+    codingAgentsOnly: true,
+    allowedAgents: [],
+    autoLocalAi: true,
     launchAtLogin: false,
     hotkey: DEFAULT_OVERLAY_HOTKEY,
     ignoredApps: [],
@@ -79,11 +82,15 @@ export function useOverlayController(): OverlayController {
   const [aiPreview, setAiPreview] = useState<string | null>(null);
 
   const aiAbortRef = useRef<AbortController | null>(null);
+  const autoAiAbortRef = useRef<AbortController | null>(null);
+  const lastAutoAiTextRef = useRef("");
+  const aiBusyRef = useRef(false);
   const typingTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const stageRef = useRef<OverlayStage>(stage);
   const hoveringSurfaceRef = useRef(false);
   const clickThroughRef = useRef(isDesktop && stage !== "card");
   stageRef.current = stage;
+  aiBusyRef.current = aiBusy;
 
   const setClickThrough = useCallback(
     (ignore: boolean) => {
@@ -251,6 +258,7 @@ export function useOverlayController(): OverlayController {
     });
     const unsubState = window.procabApi.onOverlayState((state) => {
       setOverlayConfig(state.config);
+      void procabBackend.getAiConfig().then(setAiConfig).catch(() => undefined);
       if (state.align) setDockAlign(state.align);
       if (typeof state.boxActive === "boolean") setBoxActive(state.boxActive);
       const incoming = state.stage ?? (state.expanded ? "card" : "orb");
@@ -501,9 +509,58 @@ export function useOverlayController(): OverlayController {
     }
   }, [prompt, isDesktop]);
 
+  // Pause-debounced Tier-2 local AI analyzer: strictly Ollama-only so cloud APIs never burn tokens.
+  useEffect(() => {
+    const trimmed = analyzedPrompt.trim();
+    const canAutoRun =
+      isDesktop &&
+      aiConfig.provider === "ollama" &&
+      overlayConfig.autoLocalAi &&
+      (boxActive || stage === "card") &&
+      trimmed.split(/\s+/).length >= 5 &&
+      trimmed !== lastAutoAiTextRef.current;
+
+    if (!canAutoRun) {
+      return;
+    }
+
+    const timer = setTimeout(() => {
+      if (aiBusyRef.current || aiConfig.provider !== "ollama") return;
+      autoAiAbortRef.current?.abort();
+      const controller = new AbortController();
+      autoAiAbortRef.current = controller;
+      lastAutoAiTextRef.current = trimmed;
+      void procabBackend
+        .aiRewrite(trimmed, aiMode, report, aiConfig, controller.signal)
+        .then((res) => {
+          if (controller.signal.aborted || aiBusyRef.current) return;
+          setAiPreview(res.rewritten);
+          if (stageRef.current === "card") {
+            setAiNote(`LOCAL AI READY · ${Math.round(res.elapsedMs / 100) / 10}S`);
+          }
+        })
+        .catch(() => {
+          if (!controller.signal.aborted) {
+            lastAutoAiTextRef.current = "";
+          }
+        })
+        .finally(() => {
+          if (autoAiAbortRef.current === controller) autoAiAbortRef.current = null;
+        });
+    }, 1800);
+
+    return () => {
+      clearTimeout(timer);
+      autoAiAbortRef.current?.abort();
+      autoAiAbortRef.current = null;
+    };
+  }, [analyzedPrompt, aiConfig, aiMode, boxActive, isDesktop, overlayConfig.autoLocalAi, report, stage]);
+
   const handleCancelAi = useCallback(() => {
     aiAbortRef.current?.abort();
     aiAbortRef.current = null;
+    autoAiAbortRef.current?.abort();
+    autoAiAbortRef.current = null;
     void procabBackend.cancelAiRewrite();
     setAiBusy(false);
     setAiStreaming(false);
@@ -516,6 +573,8 @@ export function useOverlayController(): OverlayController {
       return;
     }
     if (!prompt.trim()) return;
+    autoAiAbortRef.current?.abort();
+    autoAiAbortRef.current = null;
     const controller = new AbortController();
     aiAbortRef.current = controller;
     setAiBusy(true);

@@ -1,4 +1,4 @@
-param(
+﻿param(
   [int]$IgnorePid = 0,
   [int]$IntervalMs = 220
 )
@@ -343,6 +343,50 @@ function Handle-Command($line) {
 }
 
 $procCache = @{}
+$urlHostCache = @{}
+$browserProcRe = '^(?:chrome|msedge|brave|firefox|opera|arc|vivaldi|chromium)$'
+
+function Get-BrowserUrlHost($hwnd, $winTitle, $procName) {
+  if ($hwnd -le 0 -or -not ($procName -match $browserProcRe)) { return "" }
+  $cacheKey = "$hwnd|$winTitle"
+  if ($urlHostCache.ContainsKey($cacheKey)) {
+    return [string]$urlHostCache[$cacheKey]
+  }
+  $hostVal = ""
+  try {
+    $root = [System.Windows.Automation.AutomationElement]::FromHandle([IntPtr]$hwnd)
+    if ($root -ne $null) {
+      $editCond = New-Object System.Windows.Automation.PropertyCondition(
+        [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
+        $editType
+      )
+      $edits = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $editCond)
+      foreach ($ed in $edits) {
+        $name = [string]$ed.Current.Name
+        if ($name -match '(?:Address(?: and search)? bar|Search with|Location|URL)') {
+          $vp = $null
+          if ($ed.TryGetCurrentPattern($valuePattern, [ref]$vp) -and $vp -ne $null) {
+            $rawUrl = [string]$vp.Current.Value
+            if ($rawUrl -and -not ($rawUrl -match '^(?:chrome|edge|brave|about|file|view-source|devtools):')) {
+              $cand = if ($rawUrl -match '^https?://') { $rawUrl } else { "https://$rawUrl" }
+              try {
+                $uri = [System.Uri]$cand
+                if ($uri.Host -and $uri.Host.Contains(".")) {
+                  $hostVal = $uri.Host.ToLower() -replace '^www\.', ''
+                  break
+                }
+              } catch {}
+            }
+          }
+        }
+      }
+    }
+  } catch {}
+  if ($urlHostCache.Count -gt 120) { $urlHostCache.Clear() }
+  $urlHostCache[$cacheKey] = $hostVal
+  return $hostVal
+}
+
 Emit-Json @{ type = "ready" }
 
 while ($true) {
@@ -406,12 +450,14 @@ while ($true) {
               if ($key -ne $lastKey -or $text -ne $lastText) {
                 $lastKey = $key
                 $lastText = $text
+                $urlHost = Get-BrowserUrlHost $hwnd $winTitle $procName
                 Emit-Json @{
                   type = "focus_text"
                   pid = $elPid
                   hwnd = $hwnd
                   processName = $procName
                   windowTitle = $winTitle
+                  urlHost = $urlHost
                   fieldName = $fieldName
                   controlType = [string]$ctype.ProgrammaticName
                   text = $text

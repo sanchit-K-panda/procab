@@ -18,7 +18,7 @@ import {
   chooseOllamaModel,
   createProcabOllamaModel,
   formatSurfaceLabel,
-  isAiOrCodingSurface,
+  isCodingAgentSurface,
   isIgnoredFieldMeta,
   isPlaceholderEcho,
   listOllamaModels,
@@ -69,6 +69,9 @@ let overlayConfig: OverlayConfig = {
   clipboardWatch: true,
   liveFocusWatch: true,
   promptOnly: true,
+  codingAgentsOnly: true,
+  allowedAgents: [],
+  autoLocalAi: true,
   launchAtLogin: false,
   hotkey: DEFAULT_HOTKEY,
   ignoredApps: [],
@@ -722,6 +725,7 @@ function startUiaWatcher(resetFailures = false): void {
           hwnd?: number;
           processName?: string;
           windowTitle?: string;
+          urlHost?: string;
           fieldName?: string;
           text?: string;
           rect?: { x?: number; y?: number; w?: number; h?: number };
@@ -769,10 +773,11 @@ function startUiaWatcher(resetFailures = false): void {
         if (raw.type !== "focus_text" || typeof raw.text !== "string") continue;
         const processName = raw.processName ?? "";
         const windowTitle = raw.windowTitle ?? "";
+        const urlHost = raw.urlHost ?? "";
         const fieldName = raw.fieldName ?? "";
-        const meta = { processName, fieldName, windowTitle };
+        const meta = { processName, fieldName, windowTitle, urlHost };
         if (isIgnoredFieldMeta(meta)) continue;
-        const surfaceLabel = formatSurfaceLabel(processName, windowTitle);
+        const surfaceLabel = formatSurfaceLabel(processName, windowTitle, urlHost);
         if (isAppIgnored(processName, surfaceLabel, overlayConfig.ignoredApps)) continue;
         const hwnd = typeof raw.hwnd === "number" ? raw.hwnd : 0;
         const pid = typeof raw.pid === "number" ? raw.pid : 0;
@@ -786,7 +791,14 @@ function startUiaWatcher(resetFailures = false): void {
           raw.rect.h > 0
             ? { x: raw.rect.x, y: raw.rect.y, width: raw.rect.w, height: raw.rect.h }
             : null;
-        const isAiSurface = isAiOrCodingSurface(meta);
+        const isAiSurface = isCodingAgentSurface(meta, overlayConfig.allowedAgents);
+        if (overlayConfig.codingAgentsOnly && !isAiSurface) {
+          if (overlayBoxActive) {
+            overlayBoxActive = false;
+            emitOverlayState(true);
+          }
+          continue;
+        }
         const normalizedText = isPlaceholderEcho(raw.text, fieldName) ? "" : raw.text;
 
         if (!normalizedText.trim()) {
@@ -812,9 +824,9 @@ function startUiaWatcher(resetFailures = false): void {
         }
         if (looksLikeScreenDump(normalizedText)) continue;
 
-        // Detect AI / coding prompt boxes immediately on the very first word (zero 4-word wait);
-        // keep the stricter promptOnly filter on general apps so casual chats stay quiet.
-        const shouldTrack = isAiSurface || looksLikePrompt(normalizedText, meta, overlayConfig.promptOnly);
+        // Strictly require a coding-agent surface when codingAgentsOnly is ON;
+        // otherwise fall back to the promptOnly filter on general apps.
+        const shouldTrack = isAiSurface || (!overlayConfig.codingAgentsOnly && looksLikePrompt(normalizedText, meta, overlayConfig.promptOnly, overlayConfig.allowedAgents));
         if (!shouldTrack) continue;
         if (overlayBlurTimer) {
           clearTimeout(overlayBlurTimer);
@@ -1098,6 +1110,9 @@ function registerIpc(store: DesktopDb): void {
         clipboardWatch: z.boolean(),
         liveFocusWatch: z.boolean(),
         promptOnly: z.boolean(),
+        codingAgentsOnly: z.boolean().default(overlayConfig.codingAgentsOnly),
+        allowedAgents: z.array(z.string().max(80)).max(60).default(overlayConfig.allowedAgents),
+        autoLocalAi: z.boolean().default(overlayConfig.autoLocalAi),
         launchAtLogin: z.boolean().default(overlayConfig.launchAtLogin),
         hotkey: z.string().min(1).max(64).default(overlayConfig.hotkey),
         ignoredApps: z.array(z.string().max(48)).max(60).default(overlayConfig.ignoredApps),
@@ -1211,6 +1226,9 @@ function registerIpc(store: DesktopDb): void {
         enabled: overlayConfig.enabled,
         liveFocusWatch: overlayConfig.liveFocusWatch,
         promptOnly: overlayConfig.promptOnly,
+        codingAgentsOnly: overlayConfig.codingAgentsOnly,
+        allowedAgentCount: overlayConfig.allowedAgents.length,
+        autoLocalAi: overlayConfig.autoLocalAi,
         clipboardWatch: overlayConfig.clipboardWatch,
         launchAtLogin: overlayConfig.launchAtLogin,
         hotkey: overlayConfig.hotkey,
